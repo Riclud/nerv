@@ -1,6 +1,8 @@
-// ReadableStream as the standard has it for plain chunks: a source that is pulled when a
-// reader waits, a queue in between, one reader at a time, and `for await` over it. Byte
-// streams with BYOB readers, `tee` and piping are not here yet.
+// The web's streams for plain chunks. ReadableStream: a source pulled when a reader waits,
+// a queue in between, one reader at a time, `for await`, `tee` and piping. WritableStream:
+// writes queued and handed to the sink one at a time, with `ready` for backpressure.
+// TransformStream between the two, and the text encoding streams. Byte streams with BYOB
+// readers are not here yet.
 
 const CREATE = Symbol("create")
 
@@ -485,4 +487,625 @@ export const readAllBytes = async (stream) => {
   }
 
   return bytes
+}
+
+export class CountQueuingStrategy {
+  constructor({ highWaterMark }) {
+    this.highWaterMark = highWaterMark
+  }
+
+  size() {
+    return 1
+  }
+}
+
+export class ByteLengthQueuingStrategy {
+  constructor({ highWaterMark }) {
+    this.highWaterMark = highWaterMark
+  }
+
+  size(chunk) {
+    return chunk.byteLength
+  }
+}
+
+let writableOf
+
+export class WritableStreamDefaultController {
+  #stream
+
+  constructor(token, stream) {
+    if (token !== CREATE) throw new TypeError("Illegal constructor")
+
+    this.#stream = stream
+  }
+
+  error(reason) {
+    writableOf(this.#stream).fail(reason)
+  }
+
+  get signal() {
+    return writableOf(this.#stream).abortSignal
+  }
+}
+
+tag(WritableStreamDefaultController, "WritableStreamDefaultController")
+
+// A writable stream's state: the writes wait in a queue and go to the sink one at a time.
+class Sink {
+  state = "writable"
+  error_ = undefined
+  queue = []
+  queued = 0
+  writing = false
+  closing = null
+  writer = null
+  started = false
+  readyWaiters = []
+
+  constructor(sink, highWaterMark, size) {
+    this.sink = sink
+    this.highWaterMark = highWaterMark
+    this.size = size
+    this.aborter = new AbortController()
+    this.abortSignal = this.aborter.signal
+    this.closed = defer()
+    quiet(this.closed.promise)
+  }
+
+  desiredSize() {
+    if (this.state === "errored") return null
+
+    if (this.state === "closed") return 0
+
+    return this.highWaterMark - this.queued
+  }
+
+  // Called in the constructor, as the standard has it; writes wait for what it gives back.
+  start(controller) {
+    this.controller = controller
+
+    let started
+
+    try {
+      started = this.sink.start?.(controller)
+    } catch (error) {
+      this.fail(error)
+
+      return
+    }
+
+    Promise.resolve(started).then(
+      () => {
+        this.started = true
+        this.advance()
+      },
+      (error) => this.fail(error),
+    )
+  }
+
+  write(chunk) {
+    if (this.state === "errored") return Promise.reject(this.error_)
+
+    if (this.state !== "writable" || this.closing) return Promise.reject(new TypeError("the stream is closed"))
+
+    let size
+
+    try {
+      size = Number(this.size(chunk))
+    } catch (error) {
+      this.fail(error)
+
+      return Promise.reject(error)
+    }
+
+    const request = defer()
+
+    this.queue.push({ chunk, size, request })
+    this.queued += size
+    this.advance()
+
+    return request.promise
+  }
+
+  close() {
+    if (this.state === "errored") return Promise.reject(this.error_)
+
+    if (this.state !== "writable" || this.closing) return Promise.reject(new TypeError("the stream is closing or closed"))
+
+    this.closing = defer()
+    this.advance()
+
+    return this.closing.promise
+  }
+
+  // Hands the next queued chunk to the sink, or closes it once the queue is empty.
+  advance() {
+    if (!this.started || this.writing || this.state !== "writable") return
+
+    const next = this.queue.shift()
+
+    if (!next) {
+      if (this.closing) this.finishClose()
+
+      this.wakeReady()
+
+      return
+    }
+
+    this.writing = true
+
+    Promise.resolve()
+      .then(() => this.sink.write?.(next.chunk, this.controller))
+      .then(
+        () => {
+          this.writing = false
+          this.queued -= next.size
+          next.request.resolve()
+          this.wakeReady()
+          this.advance()
+        },
+        (error) => {
+          this.writing = false
+          next.request.reject(error)
+          this.fail(error)
+        },
+      )
+  }
+
+  finishClose() {
+    Promise.resolve()
+      .then(() => this.sink.close?.())
+      .then(
+        () => {
+          this.state = "closed"
+          this.closing.resolve()
+          this.closed.resolve()
+        },
+        (error) => {
+          this.closing.reject(error)
+          this.fail(error)
+        },
+      )
+  }
+
+  fail(reason) {
+    if (this.state === "errored" || this.state === "closed") return
+
+    this.state = "errored"
+    this.error_ = reason
+
+    for (const { request } of this.queue.splice(0)) request.reject(reason)
+
+    this.closing?.reject(reason)
+    this.closed.reject(reason)
+    this.wakeReady()
+  }
+
+  abort(reason) {
+    if (this.state === "closed" || this.state === "errored") return Promise.resolve()
+
+    this.aborter.abort(reason)
+    this.fail(reason)
+
+    return Promise.resolve(this.sink.abort?.(reason)).then(() => undefined)
+  }
+
+  // The writer's `ready` resolves when the queue has room again.
+  ready() {
+    const desired = this.desiredSize()
+
+    if (desired === null) return Promise.reject(this.error_)
+
+    if (desired > 0 || this.state !== "writable") return Promise.resolve()
+
+    const waiter = defer()
+
+    this.readyWaiters.push(waiter)
+
+    return waiter.promise
+  }
+
+  wakeReady() {
+    if (this.state === "errored") {
+      for (const waiter of this.readyWaiters.splice(0)) waiter.reject(this.error_)
+
+      return
+    }
+
+    if (this.desiredSize() <= 0) return
+
+    for (const waiter of this.readyWaiters.splice(0)) waiter.resolve()
+  }
+}
+
+export class WritableStream {
+  #sink
+
+  constructor(sink = {}, strategy = {}) {
+    const { highWaterMark = 1, size = () => 1 } = strategy ?? {}
+
+    this.#sink = new Sink(sink ?? {}, Number(highWaterMark), size)
+    this.#sink.start(new WritableStreamDefaultController(CREATE, this))
+  }
+
+  static {
+    writableOf = (stream) => stream.#sink
+  }
+
+  get locked() {
+    return this.#sink.writer !== null
+  }
+
+  getWriter() {
+    return new WritableStreamDefaultWriter(this)
+  }
+
+  abort(reason = undefined) {
+    if (this.locked) return Promise.reject(new TypeError("a locked stream cannot be aborted"))
+
+    return this.#sink.abort(reason)
+  }
+
+  close() {
+    if (this.locked) return Promise.reject(new TypeError("a locked stream cannot be closed"))
+
+    return this.#sink.close()
+  }
+}
+
+tag(WritableStream, "WritableStream")
+
+export class WritableStreamDefaultWriter {
+  #stream
+
+  constructor(stream) {
+    if (!(stream instanceof WritableStream)) throw new TypeError("a writer needs a WritableStream")
+
+    const sink = writableOf(stream)
+
+    if (sink.writer) throw new TypeError("the stream is locked to a writer")
+
+    sink.writer = this
+    this.#stream = stream
+  }
+
+  #sink() {
+    if (!this.#stream) throw new TypeError("the writer was released")
+
+    return writableOf(this.#stream)
+  }
+
+  get closed() {
+    return this.#stream ? writableOf(this.#stream).closed.promise : Promise.reject(new TypeError("the writer was released"))
+  }
+
+  get ready() {
+    try {
+      return this.#sink().ready()
+    } catch (error) {
+      return Promise.reject(error)
+    }
+  }
+
+  get desiredSize() {
+    return this.#sink().desiredSize()
+  }
+
+  write(chunk) {
+    try {
+      return this.#sink().write(chunk)
+    } catch (error) {
+      return Promise.reject(error)
+    }
+  }
+
+  close() {
+    try {
+      return this.#sink().close()
+    } catch (error) {
+      return Promise.reject(error)
+    }
+  }
+
+  abort(reason = undefined) {
+    try {
+      return this.#sink().abort(reason)
+    } catch (error) {
+      return Promise.reject(error)
+    }
+  }
+
+  releaseLock() {
+    if (!this.#stream) return
+
+    writableOf(this.#stream).writer = null
+    this.#stream = undefined
+  }
+}
+
+tag(WritableStreamDefaultWriter, "WritableStreamDefaultWriter")
+
+/**
+ * Pipes every chunk into `destination`, waiting for each write; closes it at the end, and
+ * aborts it (or cancels the source) when the other side fails, unless told not to.
+ */
+const pipe = async (source, destination, { preventClose = false, preventAbort = false, preventCancel = false, signal = undefined } = {}) => {
+  const reader = source.getReader()
+  const writer = destination.getWriter()
+
+  let stopped = null
+
+  const onAbort = () => {
+    stopped = signal.reason
+    void reader.cancel(signal.reason).catch(() => {})
+  }
+
+  signal?.throwIfAborted()
+  signal?.addEventListener("abort", onAbort, { once: true })
+
+  try {
+    for (;;) {
+      await writer.ready
+
+      const { value, done } = await reader.read()
+
+      if (stopped !== null) throw stopped
+
+      if (done) break
+
+      await writer.write(value)
+    }
+
+    if (!preventClose) await writer.close()
+  } catch (error) {
+    if (!preventAbort) await writer.abort(error).catch(() => {})
+
+    if (!preventCancel) await reader.cancel(error).catch(() => {})
+
+    throw error
+  } finally {
+    signal?.removeEventListener("abort", onAbort)
+    reader.releaseLock()
+    writer.releaseLock()
+  }
+}
+
+Object.defineProperties(ReadableStream.prototype, {
+  pipeTo: {
+    value(destination, options = undefined) {
+      if (this.locked) return Promise.reject(new TypeError("a locked stream cannot be piped"))
+
+      if (!(destination instanceof WritableStream)) return Promise.reject(new TypeError("pipeTo takes a WritableStream"))
+
+      return pipe(this, destination, options)
+    },
+    writable: true,
+    configurable: true,
+  },
+  pipeThrough: {
+    value({ writable, readable }, options = undefined) {
+      quiet(this.pipeTo(writable, options))
+
+      return readable
+    },
+    writable: true,
+    configurable: true,
+  },
+  // Two streams that each give every chunk; the source is read once, as fast as the faster.
+  tee: {
+    value() {
+      const reader = this.getReader()
+      const controllers = []
+      const cancelled = [false, false]
+
+      let reading = null
+
+      const pull = () => {
+        reading ??= reader.read().then(({ value, done }) => {
+          reading = null
+
+          controllers.forEach((controller, index) => {
+            if (cancelled[index]) return
+
+            if (done) controller.close()
+            else controller.enqueue(value)
+          })
+        }, (error) => controllers.forEach((controller) => controller.error(error)))
+
+        return reading
+      }
+
+      const branch = (index) => {
+        return new ReadableStream(
+          {
+            start: (controller) => {
+              controllers[index] = controller
+            },
+            pull,
+            cancel: (reason) => {
+              cancelled[index] = true
+
+              if (cancelled.every(Boolean)) return reader.cancel(reason)
+            },
+          },
+          { highWaterMark: 0 },
+        )
+      }
+
+      return [branch(0), branch(1)]
+    },
+    writable: true,
+    configurable: true,
+  },
+})
+
+export class TransformStreamDefaultController {
+  #enqueue
+  #error
+  #terminate
+  #desired
+
+  constructor(token, enqueue, error, terminate, desired) {
+    if (token !== CREATE) throw new TypeError("Illegal constructor")
+
+    this.#enqueue = enqueue
+    this.#error = error
+    this.#terminate = terminate
+    this.#desired = desired
+  }
+
+  get desiredSize() {
+    return this.#desired()
+  }
+
+  enqueue(chunk) {
+    this.#enqueue(chunk)
+  }
+
+  error(reason) {
+    this.#error(reason)
+  }
+
+  terminate() {
+    this.#terminate()
+  }
+}
+
+tag(TransformStreamDefaultController, "TransformStreamDefaultController")
+
+/**
+ * A writable side and a readable side with `transform(chunk, controller)` between them.
+ * A write waits while the readable side is full, so a slow reader slows the writer.
+ */
+export class TransformStream {
+  constructor(transformer = {}, writableStrategy = {}, readableStrategy = { highWaterMark: 0 }) {
+    let readableController
+    let room = null
+    // As the standard keeps it: on until the readable side pulls, and set again after each
+    // chunk put there; a transform that puts nothing leaves it off for the next write.
+    let backpressure = true
+
+    const waitForRoom = () => {
+      if (!backpressure) return Promise.resolve()
+
+      room ??= defer()
+
+      return room.promise
+    }
+
+    this.readable = new ReadableStream(
+      {
+        start: (controller) => {
+          readableController = controller
+        },
+        pull: () => {
+          backpressure = false
+          room?.resolve()
+          room = null
+        },
+        cancel: (reason) => this.writable.abort(reason).catch(() => {}),
+      },
+      readableStrategy,
+    )
+
+    const controller = new TransformStreamDefaultController(
+      CREATE,
+      (chunk) => {
+        readableController.enqueue(chunk)
+        backpressure = readableController.desiredSize <= 0
+      },
+      (reason) => {
+        readableController.error(reason)
+        void this.writable.abort(reason).catch(() => {})
+      },
+      () => readableController.close(),
+      () => readableController.desiredSize,
+    )
+
+    const started = Promise.resolve(transformer.start?.(controller))
+
+    this.writable = new WritableStream(
+      {
+        start: () => started,
+        write: async (chunk) => {
+          await waitForRoom()
+
+          if (transformer.transform) {
+            await transformer.transform(chunk, controller)
+
+            return
+          }
+
+          controller.enqueue(chunk)
+        },
+        close: async () => {
+          await transformer.flush?.(controller)
+
+          try {
+            readableController.close()
+          } catch {
+            // terminate() closed the readable side already.
+          }
+        },
+        abort: (reason) => readableController.error(reason),
+      },
+      writableStrategy,
+    )
+  }
+}
+
+tag(TransformStream, "TransformStream")
+
+export class TextEncoderStream extends TransformStream {
+  constructor() {
+    const encoder = new TextEncoder()
+
+    super({
+      transform: (chunk, controller) => {
+        const bytes = encoder.encode(String(chunk))
+
+        if (bytes.length > 0) controller.enqueue(bytes)
+      },
+    })
+  }
+
+  get encoding() {
+    return "utf-8"
+  }
+}
+
+export class TextDecoderStream extends TransformStream {
+  #decoder
+
+  constructor(label = "utf-8", options = {}) {
+    const decoder = new TextDecoder(label, options)
+
+    super({
+      transform: (chunk, controller) => {
+        const text = decoder.decode(chunk, { stream: true })
+
+        if (text) controller.enqueue(text)
+      },
+      flush: (controller) => {
+        const text = decoder.decode()
+
+        if (text) controller.enqueue(text)
+      },
+    })
+
+    this.#decoder = decoder
+  }
+
+  get encoding() {
+    return this.#decoder.encoding
+  }
+
+  get fatal() {
+    return this.#decoder.fatal
+  }
+
+  get ignoreBOM() {
+    return this.#decoder.ignoreBOM
+  }
 }

@@ -1,0 +1,16 @@
+[true,1]
+[["a","b","c"],["start","close"],null]
+"TypeError"
+[["X","Y","Z","!"],["start","close"]]
+"héllo wörld ✓😀"
+[[97,98],[195,169]]
+"source broke"
+["start","abort Error: source broke"]
+"sink broke"
+["Error: sink broke"]
+"enough"
+[[1,2,3],[1,2,3]]
+-1
+false
+[true,5]
+["start","abort why"]

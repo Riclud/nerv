@@ -19,9 +19,18 @@ lazyGlobals("nerv:internal/web", [
 ])
 
 lazyGlobals("nerv:internal/streams", [
+  "ByteLengthQueuingStrategy",
+  "CountQueuingStrategy",
   "ReadableStream",
   "ReadableStreamDefaultController",
   "ReadableStreamDefaultReader",
+  "TextDecoderStream",
+  "TextEncoderStream",
+  "TransformStream",
+  "TransformStreamDefaultController",
+  "WritableStream",
+  "WritableStreamDefaultController",
+  "WritableStreamDefaultWriter",
 ])
 
 // Node's `process`, for packages written for Node; scripts import nerv:process.

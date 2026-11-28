@@ -931,6 +931,16 @@ fn assert_module_tty_process_and_v8_print_what_node_prints() {
 }
 
 #[test]
+fn writable_and_transform_streams_behave_as_in_node() {
+    let output = run("web-streams.js");
+    let expected =
+        std::fs::read_to_string(script("web-streams.expected")).expect("the expected output");
+
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert_eq!(text(&output.stdout), expected);
+}
+
+#[test]
 fn an_unref_timer_fires_but_does_not_keep_the_program_alive() {
     let output = run_with_internals("timer-unref.js");
 
@@ -1500,7 +1510,8 @@ fn text_is_encoded_and_decoded_as_utf8() {
     assert_eq!(
         text(&output.stdout),
         "Uint8Array 18\nпривет, nerv\nA\n2\nA\u{fffd}B\n12 \n\
-         TypeError the data is not valid UTF-8\nRangeError\n"
+         TypeError the data is not valid UTF-8\nRangeError\n\
+         [\"é✓😀\u{feff}\"] \"\u{fffd}\"\n"
     );
 }
 
