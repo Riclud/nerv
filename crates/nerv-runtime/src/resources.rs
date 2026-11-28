@@ -148,7 +148,10 @@ impl Resources {
     }
 
     /// The next message from a worker, or `None` once it ended.
-    pub async fn next_from_worker(&self, id: u64) -> Result<Option<crate::worker::Envelope>, OpError> {
+    pub async fn next_from_worker(
+        &self,
+        id: u64,
+    ) -> Result<Option<crate::worker::Envelope>, OpError> {
         let slot = self.get(id)?;
         let mut resource = slot.lock().await;
 

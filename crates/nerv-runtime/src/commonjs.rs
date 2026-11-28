@@ -127,17 +127,18 @@ fn analyze(path: &Path, source: &str) -> Analysis {
         return analysis;
     }
 
+    // One parse decides: unambiguous takes the file as a module only when it has import or
+    // export, which is the same test, and keeps the tree to read the names from.
     let allocator = Allocator::default();
-    let parsed = Parser::new(&allocator, source, SourceType::cjs()).parse();
+    let kind = if decided.is_some() {
+        SourceType::cjs()
+    } else {
+        SourceType::unambiguous()
+    };
+    let parsed = Parser::new(&allocator, source, kind).parse();
 
     if decided.is_none() {
-        // Code that parses only as a script (`with`, a top-level `return`) is CommonJS too.
-        let arena = Allocator::default();
-        let module = Parser::new(&arena, source, SourceType::mjs()).parse();
-
-        analysis.commonjs = module.fatal_error
-            || module.diagnostics.has_errors()
-            || !module.module_record.has_module_syntax;
+        analysis.commonjs = !parsed.program.source_type.is_module();
     }
 
     if !analysis.commonjs {
