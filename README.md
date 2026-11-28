@@ -43,7 +43,8 @@ is checked against Node 26: the test prints the same thing on both.
 - `util`: `format` and `inspect` (nerv's console), `promisify`, `callbackify`,
   `inherits`, `deprecate`, `types`, `isDeepStrictEqual`, `TextEncoder`/`TextDecoder`.
 - `events`: `EventEmitter` with Node's order and error rules, and `once`.
-- `os`: `EOL`, `platform`, `arch`, `type`, `homedir`, `tmpdir`, `availableParallelism`.
+- `os`: `EOL`, `platform`, `arch`, `type`, `homedir`, `tmpdir`, `hostname`,
+  `networkInterfaces`, `availableParallelism`.
 - `buffer`: `Buffer` (also a global) with utf8, hex, base64, base64url, latin1, ascii and
   utf16le, slices over the same memory, numbers read and written.
 - `fs` and `fs/promises`: the `*Sync` functions, the promises and the callbacks, with
