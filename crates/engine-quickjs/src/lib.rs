@@ -68,7 +68,6 @@ impl QuickJs {
         context.with(|ctx| {
             console::install(&ctx, output, modules.clone())
                 .and_then(|()| text::install(&ctx))
-                .and_then(|()| globals::install(&ctx, modules.clone()))
                 .and_then(|()| timers::install(&ctx, timers.clone(), scheduler.clone()))
                 .and_then(|()| ops::install(&ctx, ops.clone(), scheduler, sync_ops))
                 .and_then(|()| control::install(&ctx, control.clone()))
