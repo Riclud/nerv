@@ -3,12 +3,14 @@ import { inspect } from "nerv:internal/inspect"
 
 const queue = []
 
-export class AssertionError extends Error {
-  constructor(message) {
-    super(message)
-    this.name = "AssertionError"
-  }
-}
+export class AssertionError extends Error {}
+
+// On the prototype, so it is not an own property that an inspector would list.
+Object.defineProperty(AssertionError.prototype, "name", {
+  value: "AssertionError",
+  writable: true,
+  configurable: true,
+})
 
 const register = (name, fn, flags) => {
   if (typeof fn !== "function") throw new TypeError(`test "${name}" needs a function`)
