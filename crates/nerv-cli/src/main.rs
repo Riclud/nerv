@@ -1,26 +1,26 @@
+mod test;
+
 use std::io::Write;
 use std::path::Path;
 use std::process::ExitCode;
 use std::rc::Rc;
 
 use engine_quickjs::{Embedding, QuickJs};
-use nerv_engine::{Output, Stream};
+use nerv_engine::{Output, ScriptError, Stream};
 use nerv_runtime::{EventLoop, FileModules, Host};
 
-const USAGE: &str = "usage: nerv run <file> [args...]";
+const USAGE: &str = "usage: nerv run <file> [args...]\n       nerv test [path...]";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
 
-    let [command, file, script_args @ ..] = args.as_slice() else {
-        return usage();
-    };
-
-    if command != "run" {
-        return usage();
+    match args.as_slice() {
+        [command, file, script_args @ ..] if command == "run" => {
+            run(Path::new(file), script_args.to_vec())
+        }
+        [command, paths @ ..] if command == "test" => test::run(paths),
+        _ => usage(),
     }
-
-    run(Path::new(file), script_args.to_vec())
 }
 
 fn run(file: &Path, args: Vec<String>) -> ExitCode {
@@ -29,16 +29,8 @@ fn run(file: &Path, args: Vec<String>) -> ExitCode {
         Err(error) => return fail(&error),
     };
 
-    let event_loop = Rc::new(EventLoop::new());
-    let embedding = Embedding {
-        output: terminal(),
-        modules: Rc::new(FileModules::new()),
-        scheduler: event_loop.clone(),
-        sync_ops: host.clone(),
-    };
-
-    let mut engine = match QuickJs::new(embedding) {
-        Ok(engine) => engine,
+    let (mut engine, event_loop) = match start(&host) {
+        Ok(started) => started,
         Err(error) => return fail(&error),
     };
 
@@ -46,6 +38,19 @@ fn run(file: &Path, args: Vec<String>) -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => fail(&error),
     }
+}
+
+/// A fresh engine and event loop for `host`'s script.
+fn start(host: &Rc<Host>) -> Result<(QuickJs, Rc<EventLoop>), ScriptError> {
+    let event_loop = Rc::new(EventLoop::new());
+    let engine = QuickJs::new(Embedding {
+        output: terminal(),
+        modules: Rc::new(FileModules::new()),
+        scheduler: event_loop.clone(),
+        sync_ops: host.clone(),
+    })?;
+
+    Ok((engine, event_loop))
 }
 
 /// Prints to stdout and stderr; a closed pipe (`nerv run x | head`) is not an error.

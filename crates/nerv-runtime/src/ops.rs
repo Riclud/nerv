@@ -1,6 +1,7 @@
 //! The ops the runtime answers. Each one is a future on Tokio's threads; JS never waits for
 //! it, the loop hands the result back once it is there.
 
+use std::cell::RefCell;
 use std::fs::{FileTimes, Metadata};
 use std::future::Future;
 use std::io::{ErrorKind, Read, Write};
@@ -57,6 +58,18 @@ pub struct Host {
     args: Vec<String>,
     exec_path: PathBuf,
     script_path: PathBuf,
+    tests: RefCell<TestProgress>,
+}
+
+/// How far the tests of a file got, as `nerv:test` reported it. The runner keeps it here,
+/// not in JS, so it is still known when the event loop ends under a running test.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct TestProgress {
+    /// The test that has begun and not ended.
+    pub running: Option<String>,
+    pub passed: u32,
+    pub failed: u32,
+    pub skipped: u32,
 }
 
 impl Host {
@@ -77,7 +90,46 @@ impl Host {
             args,
             exec_path,
             script_path,
+            tests: RefCell::default(),
         })
+    }
+
+    pub fn test_progress(&self) -> TestProgress {
+        self.tests.borrow().clone()
+    }
+
+    /// Counts the running test as failed, because the program ended under it; returns its name.
+    pub fn fail_running_test(&self) -> Option<String> {
+        let mut tests = self.tests.borrow_mut();
+        let name = tests.running.take()?;
+
+        tests.failed += 1;
+
+        Some(name)
+    }
+
+    fn test_begin(&self, name: String) {
+        self.tests.borrow_mut().running = Some(name);
+    }
+
+    fn test_end(&self, outcome: &str) -> Result<(), OpError> {
+        let mut tests = self.tests.borrow_mut();
+
+        match outcome {
+            "passed" => tests.passed += 1,
+            "failed" => tests.failed += 1,
+            "skipped" => tests.skipped += 1,
+            _ => {
+                return Err(OpError::new(
+                    "EINVAL",
+                    format!("test.end: {outcome} is not a test outcome"),
+                ));
+            }
+        }
+
+        tests.running = None;
+
+        Ok(())
     }
 
     pub fn script_path(&self) -> &Path {
@@ -96,6 +148,12 @@ impl SyncOps for Host {
             "process.env" => Ok(environment()),
             "process.cwd" => cwd(),
             "hash.sha256" => Ok(Value::String(sha256(&args.text_or_bytes(0)?))),
+            "test.begin" => {
+                self.test_begin(args.string(0)?);
+
+                Ok(Value::Undefined)
+            }
+            "test.end" => self.test_end(&args.string(0)?).map(|()| Value::Undefined),
             "process.exit" => exit(args.exit_code(0)?),
             _ => Err(no_such_op(name)),
         }

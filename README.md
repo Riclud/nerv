@@ -58,6 +58,31 @@ await sha256File("big.iso") // read and hashed in Rust, 1 MiB at a time
 
 Both give the lowercase hex digest. `sha256File` fails with the same `code`s as `nerv:fs`.
 
+### `nerv test`
+
+`nerv test [path...]` finds `*.test.js` and `*.test.ts` files (skipping `node_modules`,
+`target` and `.git`) and runs each in its own engine and event loop. Without a path it
+looks in the current directory. The exit code is 1 when a test fails or no file is found.
+
+```ts
+import { expect, test } from "nerv:test"
+
+test("adds", () => {
+  expect(1 + 1).toBe(2)
+})
+
+test("reads later", async () => {
+  await expect(Promise.resolve([1])).resolves.toEqual([1])
+})
+```
+
+`test.skip` and `test.only` (only in its file) are there; tests run one after another in
+declaration order. Matchers: `toBe`, `toEqual`, `toBeTruthy`, `toBeFalsy`, `toBeNull`,
+`toBeUndefined`, `toContain`, `toThrow`, `toBeGreaterThan`, `toBeLessThan`, all with `.not`,
+and `.resolves` / `.rejects` for promises. `toEqual` compares own enumerable string keys,
+so an `undefined` property is not the same as a missing one. A test that is still pending
+when nothing is left to wait for fails.
+
 ### `fetch`
 
 A global, with `Headers` and `Response`.

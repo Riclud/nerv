@@ -4,7 +4,20 @@ use std::rc::Rc;
 
 use nerv_engine::{Modules, Output, Stream};
 use rquickjs::function::Rest;
-use rquickjs::{Coerced, Ctx, Function, Object, Result, Type, Value};
+use rquickjs::module::{Declarations, Exports, ModuleDef};
+use rquickjs::{Coerced, Ctx, Exception, Function, JsLifetime, Object, Result, Type, Value};
+
+/// The engine module that exports `inspect`, the console's formatter for scripts that
+/// build messages (the test runner).
+pub const INSPECT_MODULE: &str = "nerv:internal/inspect";
+
+struct InspectUserData {
+    modules: Rc<dyn Modules>,
+}
+
+unsafe impl<'js> JsLifetime<'js> for InspectUserData {
+    type Changed<'to> = InspectUserData;
+}
 
 const METHODS: [(&str, Stream); 5] = [
     ("log", Stream::Out),
@@ -15,6 +28,11 @@ const METHODS: [(&str, Stream); 5] = [
 ];
 
 pub fn install(ctx: &Ctx<'_>, output: Output, modules: Rc<dyn Modules>) -> Result<()> {
+    ctx.store_userdata(InspectUserData {
+        modules: modules.clone(),
+    })
+    .map_err(|_| Exception::throw_internal(ctx, "console was installed twice"))?;
+
     let console = Object::new(ctx.clone())?;
 
     for (name, stream) in METHODS {
@@ -28,6 +46,38 @@ pub fn install(ctx: &Ctx<'_>, output: Output, modules: Rc<dyn Modules>) -> Resul
     }
 
     ctx.globals().set("console", console)
+}
+
+pub struct InspectModule;
+
+impl ModuleDef for InspectModule {
+    fn declare(declarations: &Declarations) -> Result<()> {
+        declarations.declare("inspect")?;
+
+        Ok(())
+    }
+
+    fn evaluate<'js>(ctx: &Ctx<'js>, exports: &Exports<'js>) -> Result<()> {
+        exports.export(
+            "inspect",
+            Function::new(ctx.clone(), inspect)?.with_name("inspect")?,
+        )?;
+
+        Ok(())
+    }
+}
+
+/// A value as `console.log` shows it, except that a string is quoted, so it reads as a value.
+fn inspect<'js>(ctx: Ctx<'js>, value: Value<'js>) -> Result<String> {
+    let data = ctx
+        .userdata::<InspectUserData>()
+        .ok_or_else(|| Exception::throw_internal(&ctx, "console is not installed"))?;
+
+    if value.is_string() {
+        return Ok(format_object(&value));
+    }
+
+    Ok(format_value(&value, data.modules.as_ref()))
 }
 
 /// How an uncaught exception reads: an error with its stack, anything else marked as thrown.

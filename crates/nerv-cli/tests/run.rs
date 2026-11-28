@@ -95,7 +95,10 @@ fn wrong_arguments_print_usage() {
         let output = nerv(args);
 
         assert_eq!(output.status.code(), Some(2));
-        assert_eq!(text(&output.stderr), "usage: nerv run <file> [args...]\n");
+        assert_eq!(
+            text(&output.stderr),
+            "usage: nerv run <file> [args...]\n       nerv test [path...]\n"
+        );
     }
 }
 
@@ -685,4 +688,210 @@ fn hash_tree_lists_digests_sorted_and_skips_symlinks() {
         "{}",
         text(&output.stderr)
     );
+}
+
+fn workspace_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+/// `nerv test` from the workspace root, with the times (`12ms`, `(34 ms)`) blanked out.
+fn nerv_test(args: &[&str]) -> (Option<i32>, String, String) {
+    let output = Command::new(env!("CARGO_BIN_EXE_nerv"))
+        .arg("test")
+        .args(args)
+        .current_dir(workspace_root())
+        .output()
+        .expect("nerv starts");
+
+    (
+        output.status.code(),
+        without_times(&text(&output.stdout)),
+        text(&output.stderr),
+    )
+}
+
+fn without_times(output: &str) -> String {
+    let lines: Vec<String> = output.lines().map(blank_time).collect();
+
+    lines.join("\n") + "\n"
+}
+
+/// `(12ms)` or `(12 ms)` at the end of a line becomes `(Tms)` or `(T ms)`.
+fn blank_time(line: &str) -> String {
+    let Some(open) = line.rfind('(') else {
+        return line.to_string();
+    };
+
+    let inner = &line[open + 1..];
+    let unit = inner.trim_start_matches(|ch: char| ch.is_ascii_digit());
+
+    if unit.len() == inner.len() || !(unit == "ms)" || unit == " ms)") {
+        return line.to_string();
+    }
+
+    format!("{}(T{unit}", &line[..open])
+}
+
+#[test]
+fn the_runner_s_own_tests_pass() {
+    let (code, stdout, stderr) = nerv_test(&["tests/nerv"]);
+
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
+    assert!(stdout.contains("tests/nerv/matchers.test.ts\n"), "{stdout}");
+    assert!(stdout.contains("0 failed, 0 skipped (T ms)\n"), "{stdout}");
+    assert!(!stdout.contains('✗'), "{stdout}");
+}
+
+#[test]
+fn failing_and_skipped_tests_are_reported_and_fail_the_run() {
+    let (code, stdout, _) = nerv_test(&["tests/nerv/fixtures/mixed.ts"]);
+
+    assert_eq!(code, Some(1));
+    assert!(
+        stdout.starts_with(
+            "tests/nerv/fixtures/mixed.ts\n  \
+             ✓ passes (Tms)\n  \
+             ✗ fails on toBe\n    \
+             AssertionError: expect(received).toBe(2)\n\n    \
+             Expected: 2\n    \
+             Received: 1\n        \
+             at <anonymous> ("
+        ),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("(tests/nerv/fixtures/mixed.ts:")
+            || stdout.contains("fixtures/mixed.ts:8:13)")
+    );
+    assert!(stdout.contains("\n  - is skipped (skipped)\n"), "{stdout}");
+    assert!(
+        stdout.contains("\n  ✓ passes after a wait (Tms)\n"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("\n    Error: boom\n"), "{stdout}");
+    assert!(
+        stdout.contains("Expected: {\"a\":[1,{\"b\":3}]}\n    Received: {\"a\":[1,{\"b\":2}]}"),
+        "{stdout}"
+    );
+    // Tests after a failure still run, and what they print comes before their line.
+    assert!(
+        stdout.contains("\nprinted by a test\n  ✓ runs after the failures (Tms)\n"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.ends_with("\n3 passed, 3 failed, 1 skipped (T ms)\n"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn only_runs_the_marked_tests_of_its_file() {
+    let (code, stdout, _) = nerv_test(&["tests/nerv/fixtures/only.ts"]);
+
+    assert_eq!(code, Some(0));
+    assert_eq!(
+        stdout,
+        "tests/nerv/fixtures/only.ts\n  \
+         - not selected (skipped)\n  \
+         ✓ selected one (Tms)\n  \
+         ✓ selected two (Tms)\n\n\
+         2 passed, 0 failed, 1 skipped (T ms)\n"
+    );
+}
+
+#[test]
+fn a_test_still_pending_when_the_loop_runs_dry_fails() {
+    let (code, stdout, _) = nerv_test(&["tests/nerv/fixtures/pending.ts"]);
+
+    assert_eq!(code, Some(1));
+    assert_eq!(
+        stdout,
+        "tests/nerv/fixtures/pending.ts\n  \
+         ✓ passes first (Tms)\n  \
+         ✗ never finishes\n    \
+         a promise is awaited that can never settle: nothing is left to wait for\n\n\
+         1 passed, 1 failed, 0 skipped (T ms)\n"
+    );
+}
+
+#[test]
+fn an_unhandled_rejection_fails_the_test_that_caused_it() {
+    let (code, stdout, _) = nerv_test(&["tests/nerv/fixtures/unhandled.ts"]);
+
+    assert_eq!(code, Some(1));
+    assert!(
+        stdout.contains(
+            "  ✗ leaves a rejection behind\n    Uncaught (in promise) Error: nobody catches this\n"
+        ),
+        "{stdout}"
+    );
+    assert!(
+        stdout.ends_with("0 passed, 1 failed, 0 skipped (T ms)\n"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn a_file_that_throws_while_loading_fails_the_run() {
+    let (code, stdout, _) = nerv_test(&["tests/nerv/fixtures/load-error.ts"]);
+
+    assert_eq!(code, Some(1));
+    assert!(
+        stdout.contains("  ✗ the file failed to run\n    Error: broken before any test\n"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.ends_with("0 passed, 1 failed, 0 skipped (T ms)\n"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn tests_are_found_in_the_current_directory_by_name() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("find-{}", std::process::id()));
+    let passing = "import { test } from \"nerv:test\"\ntest(\"ok\", () => {})\n";
+    let failing = "throw new Error(\"must not run\")\n";
+
+    for (path, content) in [
+        ("b.test.js", passing),
+        ("sub/a.test.ts", passing),
+        ("sub/helper.ts", failing),
+        ("sub/deeper/c.test.js", passing),
+        ("notes.test.txt", failing),
+        ("node_modules/x.test.js", failing),
+        ("target/y.test.js", failing),
+        (".git/z.test.js", failing),
+    ] {
+        std::fs::create_dir_all(dir.join(path).parent().unwrap()).expect("directories are made");
+        std::fs::write(dir.join(path), content).expect("the file is written");
+    }
+
+    let output = Command::new(env!("CARGO_BIN_EXE_nerv"))
+        .arg("test")
+        .current_dir(&dir)
+        .output()
+        .expect("nerv starts");
+
+    let empty = dir.join("empty");
+
+    std::fs::create_dir_all(&empty).expect("an empty directory is made");
+
+    let nothing = Command::new(env!("CARGO_BIN_EXE_nerv"))
+        .arg("test")
+        .current_dir(&empty)
+        .output()
+        .expect("nerv starts");
+
+    std::fs::remove_dir_all(&dir).expect("the temp directory is removed");
+
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stdout));
+    assert_eq!(
+        without_times(&text(&output.stdout)),
+        "b.test.js\n  ✓ ok (Tms)\n\
+         sub/a.test.ts\n  ✓ ok (Tms)\n\
+         sub/deeper/c.test.js\n  ✓ ok (Tms)\n\n\
+         3 passed, 0 failed, 0 skipped (T ms)\n"
+    );
+    assert_eq!(nothing.status.code(), Some(1));
+    assert_eq!(text(&nothing.stderr), "no test files found\n");
 }

@@ -147,7 +147,7 @@ impl EventLoop {
         }
 
         Err(ScriptError::new(
-            "the main module awaits something that can never happen: nothing is left to wait for",
+            "a promise is awaited that can never settle: nothing is left to wait for",
         ))
     }
 

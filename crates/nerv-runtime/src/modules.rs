@@ -10,9 +10,10 @@ use oxc_sourcemap::SourceMap;
 use crate::typescript;
 
 /// Modules that ship inside nerv, by name.
-const BUILTINS: [(&str, &str); 6] = [
+const BUILTINS: [(&str, &str); 7] = [
     ("nerv:fs", include_str!("js/fs.js")),
     ("nerv:hash", include_str!("js/hash.js")),
+    ("nerv:test", include_str!("js/test.js")),
     ("nerv:process", include_str!("js/process.js")),
     ("nerv:fetch", include_str!("js/fetch-public.js")),
     ("nerv:internal/fetch", include_str!("js/fetch.js")),
@@ -21,6 +22,10 @@ const BUILTINS: [(&str, &str); 6] = [
 
 /// Runs before the main module and puts the globals (`fetch` and friends) in place.
 pub const PRELUDE: &str = "nerv:prelude";
+
+/// The main module of a test file is made up: it imports the file, waits for it to finish
+/// evaluating, then runs the tests it registered. The name is this prefix and the file path.
+pub const TEST_ENTRY: &str = "nerv:test-entry:";
 
 #[derive(Default)]
 pub struct FileModules {
@@ -56,6 +61,10 @@ impl Modules for FileModules {
             return Ok(code.to_string());
         }
 
+        if let Some(file) = name.strip_prefix(TEST_ENTRY) {
+            return Ok(test_entry(file));
+        }
+
         let path = Path::new(name);
         let source =
             std::fs::read_to_string(path).map_err(|err| format!("cannot read {name}: {err}"))?;
@@ -83,6 +92,28 @@ impl Modules for FileModules {
 
         Some((token.get_src_line() + 1, token.get_src_col() + 1))
     }
+}
+
+fn test_entry(file: &str) -> String {
+    let mut quoted = String::from('"');
+
+    for ch in file.chars() {
+        match ch {
+            '"' | '\\' => {
+                quoted.push('\\');
+                quoted.push(ch);
+            }
+            '\n' => quoted.push_str("\\n"),
+            '\r' => quoted.push_str("\\r"),
+            '\u{2028}' => quoted.push_str("\\u2028"),
+            '\u{2029}' => quoted.push_str("\\u2029"),
+            _ => quoted.push(ch),
+        }
+    }
+
+    quoted.push('"');
+
+    format!("import {quoted};\nimport {{ runAll }} from \"nerv:test\";\n\nawait runAll();\n")
 }
 
 fn builtin(name: &str) -> Option<(&'static str, &'static str)> {

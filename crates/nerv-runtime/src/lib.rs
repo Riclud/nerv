@@ -11,7 +11,7 @@ use nerv_engine::{Engine, ScriptError};
 
 pub use event_loop::EventLoop;
 pub use modules::FileModules;
-pub use ops::Host;
+pub use ops::{Host, TestProgress};
 
 #[derive(Debug)]
 pub enum RunError {
@@ -40,11 +40,29 @@ pub fn run_file(
     event_loop: &EventLoop,
     host: &Host,
 ) -> Result<(), RunError> {
+    run_main(engine, event_loop, &host.script_path().to_string_lossy())
+}
+
+/// Like `run_file`, for a test file: it is imported, and the tests it registered run once it
+/// has evaluated. Progress goes to `host.test_progress()`.
+pub fn run_test_file(
+    engine: &mut impl Engine,
+    event_loop: &EventLoop,
+    host: &Host,
+) -> Result<(), RunError> {
+    let main = format!(
+        "{}{}",
+        modules::TEST_ENTRY,
+        host.script_path().to_string_lossy()
+    );
+
+    run_main(engine, event_loop, &main)
+}
+
+fn run_main(engine: &mut impl Engine, event_loop: &EventLoop, main: &str) -> Result<(), RunError> {
     engine
         .run_main(modules::PRELUDE)
         .map_err(RunError::Script)?;
 
-    event_loop
-        .run(engine, &host.script_path().to_string_lossy())
-        .map_err(RunError::Script)
+    event_loop.run(engine, main).map_err(RunError::Script)
 }
