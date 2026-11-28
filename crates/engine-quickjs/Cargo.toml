@@ -6,3 +6,4 @@ edition.workspace = true
 
 [dependencies]
 nerv-engine.workspace = true
+rquickjs.workspace = true

@@ -1,0 +1,97 @@
+//! `console`, written in Rust: the engine formats values, the runtime's output prints them.
+
+use nerv_engine::{Output, Stream};
+use rquickjs::function::Rest;
+use rquickjs::{Coerced, Ctx, Function, Object, Result, Type, Value};
+
+const METHODS: [(&str, Stream); 5] = [
+    ("log", Stream::Out),
+    ("info", Stream::Out),
+    ("debug", Stream::Out),
+    ("warn", Stream::Err),
+    ("error", Stream::Err),
+];
+
+pub fn install(ctx: &Ctx<'_>, output: Output) -> Result<()> {
+    let console = Object::new(ctx.clone())?;
+
+    for (name, stream) in METHODS {
+        let output = output.clone();
+        let print = move |args: Rest<Value<'_>>| {
+            output(stream, &format_args(&args.0));
+        };
+
+        console.set(name, Function::new(ctx.clone(), print)?.with_name(name)?)?;
+    }
+
+    ctx.globals().set("console", console)
+}
+
+/// How an uncaught exception reads: an error with its stack, anything else marked as thrown.
+pub fn describe_uncaught(value: Value<'_>) -> String {
+    if value.is_error() {
+        return format_value(&value);
+    }
+
+    format!("Uncaught {}", format_value(&value))
+}
+
+fn format_args(args: &[Value<'_>]) -> String {
+    let parts: Vec<String> = args.iter().map(format_value).collect();
+
+    parts.join(" ")
+}
+
+fn format_value(value: &Value<'_>) -> String {
+    if let Some(object) = value.as_object().filter(|_| value.is_error()) {
+        return format_error(object);
+    }
+
+    match value.type_of() {
+        Type::Object | Type::Array => format_object(value),
+        Type::Function | Type::Constructor => "[Function]".to_string(),
+        Type::Symbol => "Symbol()".to_string(),
+        // ToString turns -0 into "0"; console shows the sign, as Node does.
+        Type::Float
+            if value
+                .as_float()
+                .is_some_and(|n| n == 0.0 && n.is_sign_negative()) =>
+        {
+            "-0".to_string()
+        }
+        _ => to_js_string(value),
+    }
+}
+
+// A first, plain rendering; a real inspector (depth, cycles, Map and Set) comes later.
+fn format_object(value: &Value<'_>) -> String {
+    let json = value.ctx().json_stringify(value.clone()).ok().flatten();
+
+    json.and_then(|text| text.to_string().ok())
+        .unwrap_or_else(|| to_js_string(value))
+}
+
+// QuickJS keeps only the frames in `stack`; the name and message go on the first line.
+fn format_error(error: &Object<'_>) -> String {
+    let name: String = error.get("name").unwrap_or_else(|_| "Error".to_string());
+    let message: String = error.get("message").unwrap_or_default();
+    let stack: String = error.get("stack").unwrap_or_default();
+    let head = if message.is_empty() {
+        name
+    } else {
+        format!("{name}: {message}")
+    };
+
+    if stack.is_empty() {
+        return head;
+    }
+
+    format!("{head}\n{}", stack.trim_end())
+}
+
+fn to_js_string(value: &Value<'_>) -> String {
+    value
+        .get::<Coerced<String>>()
+        .map(|text| text.0)
+        .unwrap_or_else(|_| "[unprintable]".to_string())
+}

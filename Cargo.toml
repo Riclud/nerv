@@ -10,3 +10,4 @@ edition = "2024"
 nerv-engine = { path = "crates/nerv-engine" }
 nerv-runtime = { path = "crates/nerv-runtime" }
 engine-quickjs = { path = "crates/engine-quickjs" }
+rquickjs = "0.15"
