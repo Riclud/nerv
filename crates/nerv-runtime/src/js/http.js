@@ -1,5 +1,5 @@
 import { cancellableOp, op, opSync } from "nerv:internal/ops"
-import { bodySource, headPairs, requestFrom } from "nerv:internal/fetch"
+import { arrivalOf, bodySource, headPairs, requestFrom } from "nerv:internal/fetch"
 
 // An HTTP server in the shape of Bun's and Deno's: `fetch(request)` gets a standard
 // Request and gives back a Response, or a promise of one. Requests are handled at the same
@@ -11,27 +11,31 @@ const failure = (error) => {
   return new Response("Internal Server Error", { status: 500 })
 }
 
-// A body that is all there already goes in one op; a stream goes a piece at a time.
+// A body that is all there already goes out at once, in a sync op: handing a reply to
+// the server never waits. A stream goes a piece at a time, and gives the promise of that.
 // The reply ops also let go of the request's watch on its client, so that costs no op.
-const send = async (raw, response) => {
-  const { reply, gone } = raw
+const send = (raw, response) => {
   const { status } = response
   const pairs = headPairs(response)
   const source = bodySource(response)
 
   if (source === null || typeof source === "string" || source instanceof Uint8Array) {
-    await op("http.reply", reply, status, pairs, source, gone)
+    opSync("http.reply", raw.reply, status, pairs, source, raw.gone)
 
-    return
+    return null
   }
 
+  return sendStream(raw, response, status, pairs)
+}
+
+const sendStream = async (raw, response, status, pairs) => {
   if (response.headers.has("content-length")) {
-    await op("http.reply", reply, status, pairs, await response.bytes(), gone)
+    opSync("http.reply", raw.reply, status, pairs, await response.bytes(), raw.gone)
 
     return
   }
 
-  const out = await op("http.replyStream", reply, status, pairs, gone)
+  const out = opSync("http.replyStream", raw.reply, status, pairs, raw.gone)
 
   try {
     for await (const piece of response.body) await op("res.write", out, piece)
@@ -40,8 +44,17 @@ const send = async (raw, response) => {
   }
 }
 
-// The request as the runtime gave it, for where it came from: `server.requestIP(request)`.
-const peers = new WeakMap()
+// Only when the handler asks for request.signal: an op a request is not free.
+const watch = (raw) => {
+  const controller = new AbortController()
+
+  raw.watching = cancellableOp("http.gone", raw.gone)
+  raw.watching.promise.then((gone) => {
+    if (gone) controller.abort(new DOMException("The client went away", "AbortError"))
+  }, () => {})
+
+  return controller.signal
+}
 
 // Bun's default limit on a request body.
 const MAX_BODY = 128 * 1024 * 1024
@@ -86,9 +99,9 @@ export class Server {
 
   /** Where the request came from: `{ address, port, family }`. */
   requestIP(request) {
-    const raw = peers.get(request)
+    const raw = arrivalOf(request)
 
-    if (raw === undefined) return null
+    if (raw === null) return null
 
     return { address: raw.address, port: raw.peerPort, family: raw.family }
   }
@@ -115,28 +128,15 @@ export class Server {
   }
 
   async #handle(raw, handler, onError) {
-    let watching = null
-
-    // Only when the handler asks for request.signal: an op a request is not free.
-    raw.watch = () => {
-      const controller = new AbortController()
-
-      watching = cancellableOp("http.gone", raw.gone)
-      watching.promise.then((gone) => {
-        if (gone) controller.abort(new DOMException("The client went away", "AbortError"))
-      }, () => {})
-
-      return controller.signal
-    }
-
-    const request = requestFrom(raw)
-
-    peers.set(request, raw)
+    const request = requestFrom(raw, watch)
 
     let response
 
     try {
-      response = await handler(request, this)
+      response = handler(request, this)
+
+      // One given at once is not awaited: a turn of the loop a request is not free.
+      if (!(response instanceof Response)) response = await response
 
       if (!(response instanceof Response)) throw new TypeError("the fetch handler must give a Response")
     } catch (error) {
@@ -144,12 +144,14 @@ export class Server {
     }
 
     try {
-      await send(raw, response)
+      const sending = send(raw, response)
+
+      if (sending !== null) await sending
     } catch (error) {
       // The client went away while the reply was sent; nobody is left to tell.
       if (error?.code !== "ECONNRESET") console.error(error)
     } finally {
-      watching?.cancel()
+      raw.watching?.cancel()
     }
   }
 

@@ -308,9 +308,10 @@ fn head(
     Ok(builder)
 }
 
-/// Replies with the whole body at once.
-pub async fn reply(
-    resources: Arc<Resources>,
+/// Replies with the whole body at once. Handing the reply to hyper never waits, so this
+/// is a sync op: a request answered costs no trip through the IO threads.
+pub fn reply(
+    resources: &Resources,
     id: u64,
     status: f64,
     headers: Vec<(String, String)>,
@@ -323,14 +324,14 @@ pub async fn reply(
         .body(Full::new(Bytes::from(body)).boxed())
         .map_err(|error| OpError::new("EINVAL", format!("EINVAL: {error}")))?;
 
-    send(&resources, id, response).await?;
+    send(resources, id, response)?;
 
     Ok(Value::Undefined)
 }
 
 /// Replies with a body JS writes in pieces; gives the id to write to, and to close when done.
-pub async fn reply_stream(
-    resources: Arc<Resources>,
+pub fn reply_stream(
+    resources: &Resources,
     id: u64,
     status: f64,
     headers: Vec<(String, String)>,
@@ -343,19 +344,19 @@ pub async fn reply_stream(
         .body(body.boxed())
         .map_err(|error| OpError::new("EINVAL", format!("EINVAL: {error}")))?;
 
-    send(&resources, id, response).await?;
+    send(resources, id, response)?;
 
     Ok(Value::Number(
         resources.add(Resource::Outgoing(sender)) as f64
     ))
 }
 
-async fn send(
+fn send(
     resources: &Resources,
     id: u64,
     response: hyper::Response<ReplyBody>,
 ) -> Result<(), OpError> {
-    let reply = resources.take_reply(id).await?;
+    let reply = resources.take_reply(id)?;
 
     resources.close(id);
 

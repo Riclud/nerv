@@ -302,13 +302,16 @@ impl Resources {
         Ok(arrivals_now)
     }
 
-    pub async fn take_reply(
+    /// Nothing else ever holds a reply, so it is taken without waiting.
+    pub fn take_reply(
         &self,
         id: u64,
     ) -> Result<tokio::sync::oneshot::Sender<hyper::Response<crate::http::ReplyBody>>, OpError>
     {
         let slot = self.get(id)?;
-        let mut resource = slot.lock().await;
+        let mut resource = slot
+            .try_lock()
+            .map_err(|_| OpError::new("EBUSY", "EBUSY: the request is being answered"))?;
 
         match &mut *resource {
             Resource::Reply(reply) => reply

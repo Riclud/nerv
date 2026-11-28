@@ -476,6 +476,7 @@ export class Response extends Body {
 const NORMALIZED = ["DELETE", "GET", "HEAD", "OPTIONS", "POST", "PUT"]
 
 let incoming
+let arrival
 
 // `name\nvalue\n` for every header, as the server packs them, back into pairs.
 const unpack = (packed) => {
@@ -498,11 +499,12 @@ export class Request extends Body {
   // Headers when first asked for.
   #pairs = null
   #signal
-  // For a request that came in: starts watching whether its client went away, the first
-  // time its signal is asked for, and gives the signal.
+  // For a request that came in: the request as the server gave it, and what starts
+  // watching whether its client went away, the first time its signal is asked for.
+  #arrival = null
   #watch = null
 
-  constructor(input, init = {}) {
+  constructor(input, init = {}, watch = null) {
     if (input === INCOMING) {
       super(null)
 
@@ -512,7 +514,8 @@ export class Request extends Body {
       this.#url = init.url
       this.#pairs = init.headers
       this.#signal = null
-      this.#watch = init.watch
+      this.#arrival = init
+      this.#watch = watch
 
       return
     }
@@ -541,7 +544,8 @@ export class Request extends Body {
   }
 
   static {
-    incoming = (raw) => new Request(INCOMING, raw)
+    incoming = (raw, watch) => new Request(INCOMING, raw, watch)
+    arrival = (request) => (#arrival in request ? request.#arrival : null)
   }
 
   get method() {
@@ -561,7 +565,7 @@ export class Request extends Body {
   // A signal that never aborts when none was given, as the standard has it; for a request
   // that came to the server, one that aborts when its client goes away.
   get signal() {
-    this.#signal ??= this.#watch ? this.#watch() : new AbortController().signal
+    this.#signal ??= this.#watch ? this.#watch(this.#arrival) : new AbortController().signal
 
     return this.#signal
   }
@@ -579,8 +583,14 @@ export class Request extends Body {
   }
 }
 
-/** A request that came to `nerv:http`'s server, with its body left in the runtime. */
-export const requestFrom = (raw) => incoming(raw)
+/**
+ * A request that came to `nerv:http`'s server, with its body left in the runtime;
+ * `watch(raw)` gives its signal when first asked for.
+ */
+export const requestFrom = (raw, watch) => incoming(raw, watch)
+
+/** The request as the server gave it, for one that came in; null for any other. */
+export const arrivalOf = (request) => arrival(request)
 
 /** The header pairs a response goes out with. */
 export const headPairs = (response) => responseHead(response)

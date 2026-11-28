@@ -46,21 +46,6 @@ pub fn start(
         }
         "http.gone" => Box::pin(crate::http::gone(resources, args.id(0)?)),
         "http.next" => Box::pin(crate::http::next(resources, args.id(0)?)),
-        "http.reply" => Box::pin(crate::http::reply(
-            resources,
-            args.id(0)?,
-            args.number(1)?,
-            args.pairs(2)?,
-            args.body(3)?.unwrap_or_default(),
-            args.id(4)?,
-        )),
-        "http.replyStream" => Box::pin(crate::http::reply_stream(
-            resources,
-            args.id(0)?,
-            args.number(1)?,
-            args.pairs(2)?,
-            args.id(3)?,
-        )),
         // tokio's stdin reads on a blocking thread, so a script waiting for input blocks nothing.
         "process.stdin" => Box::pin(async move {
             Ok(Value::Number(
@@ -368,6 +353,21 @@ impl SyncOps for Host {
             "http.bind" => {
                 crate::http::bind(self.loop_resources()?, &args.string(0)?, args.port(1)?)
             }
+            "http.reply" => crate::http::reply(
+                self.loop_resources()?,
+                args.id(0)?,
+                args.number(1)?,
+                args.pairs(2)?,
+                args.body(3)?.unwrap_or_default(),
+                args.id(4)?,
+            ),
+            "http.replyStream" => crate::http::reply_stream(
+                self.loop_resources()?,
+                args.id(0)?,
+                args.number(1)?,
+                args.pairs(2)?,
+                args.id(3)?,
+            ),
             "worker.inbox" => Ok(self
                 .inbox
                 .get()
