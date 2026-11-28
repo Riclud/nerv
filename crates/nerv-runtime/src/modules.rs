@@ -179,6 +179,16 @@ impl Modules for FileModules {
             ));
         }
 
+        // A file URL, as `import(pathToFileURL(path).href)` gives, names a path.
+        if specifier.starts_with("file:") {
+            let path = url::Url::parse(specifier)
+                .ok()
+                .and_then(|url| url.to_file_path().ok())
+                .ok_or_else(|| format!("'{specifier}' is not a file URL nerv can open"))?;
+
+            return find(&normalize(&path)).map(|path| path.to_string_lossy().into_owned());
+        }
+
         let dir = Path::new(base).parent().unwrap_or(Path::new("/"));
 
         if !is_path(specifier) {
