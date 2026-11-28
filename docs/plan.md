@@ -1,0 +1,43 @@
+# Plan
+
+Thin slices that really work. Each step adds one real capability on top of the last one,
+and nothing is built for a future that has not arrived yet.
+
+## Layout
+
+```
+crates/
+  nerv-cli/        the binary: nerv run file.ts
+  nerv-runtime/    event loop, ops, the nerv:* modules
+  nerv-engine/     a thin engine trait
+  engine-quickjs/  the trait on rquickjs and QuickJS-ng
+```
+
+The engine trait starts thin: run a module, call a function, make a promise. What else
+needs abstracting shows up once there is a second engine, not before.
+
+## Steps
+
+0. **Skeleton.** The workspace above; `nerv` builds and does nothing yet.
+1. **Hello world.** `nerv run hello.js` runs an ES module; `console.log` is written in
+   Rust; an error prints with its stack and line number, and the exit code is 1.
+2. **TypeScript and modules.** oxc strips the types before running; relative imports
+   resolve from the importing file. `nerv run hello.ts` works.
+3. **Event loop.** JS lives on one thread; all IO goes to Tokio and comes back as a
+   promise; `setTimeout` and `await fs.readFile()` never block JS. This is where "the UI
+   thread does no IO" stops being a convention and becomes how the runtime is built.
+4. **First modules.** `nerv:fs`, timers, `fetch`: enough to write real scripts.
+5. **Something real.** A tool that hashes a folder with sha256, compared with the same
+   script on Bun: what is missing and what is slow.
+
+From the first day:
+
+- **Tests**: a folder of JS files run by `nerv test`; parts of test262 later.
+- **Startup benchmark**: `nerv run hello.ts` against bun, node and qjs. Fast startup is
+  the strong card, so it is measured from the start.
+
+## Later
+
+ARK's core on nerv, as a server on the machine with the disk, with the phone and other
+computers as remotes: SQLite, file hashing, spawning programs, an HTTP server, shims for
+`fs`, `path` and `bun:sqlite`. It waits until the foundation above is in place.
