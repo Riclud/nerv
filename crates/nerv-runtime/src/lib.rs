@@ -1,5 +1,6 @@
 //! The runtime around an engine: what a script can reach and when it runs.
 
+mod event_loop;
 mod modules;
 mod typescript;
 
@@ -8,6 +9,7 @@ use std::path::Path;
 
 use nerv_engine::{Engine, ScriptError};
 
+pub use event_loop::EventLoop;
 pub use modules::FileModules;
 
 #[derive(Debug)]
@@ -29,15 +31,20 @@ impl fmt::Display for RunError {
 
 impl std::error::Error for RunError {}
 
-/// Runs the file at `path` as the main module; its imports go through the engine's `Modules`.
-pub fn run_file(engine: &mut impl Engine, path: &Path) -> Result<(), RunError> {
+/// Runs the file at `path` as the main module, then the event loop until nothing is left.
+/// The engine must have been made with `event_loop` as its scheduler.
+pub fn run_file(
+    engine: &mut impl Engine,
+    event_loop: &EventLoop,
+    path: &Path,
+) -> Result<(), RunError> {
     // The absolute path names the module, so stack traces point at the real file.
     let path = std::fs::canonicalize(path).map_err(|error| RunError::Missing {
         path: path.display().to_string(),
         error,
     })?;
 
-    engine
-        .run_main(&path.to_string_lossy())
+    event_loop
+        .run(engine, &path.to_string_lossy())
         .map_err(RunError::Script)
 }

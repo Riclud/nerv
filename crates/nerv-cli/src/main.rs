@@ -3,9 +3,9 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::rc::Rc;
 
-use engine_quickjs::QuickJs;
+use engine_quickjs::{Embedding, QuickJs};
 use nerv_engine::{Output, Stream};
-use nerv_runtime::FileModules;
+use nerv_runtime::{EventLoop, FileModules};
 
 const USAGE: &str = "usage: nerv run <file>";
 
@@ -24,12 +24,19 @@ fn main() -> ExitCode {
 }
 
 fn run(file: &Path) -> ExitCode {
-    let mut engine = match QuickJs::new(terminal(), Rc::new(FileModules::new())) {
+    let event_loop = Rc::new(EventLoop::new());
+    let embedding = Embedding {
+        output: terminal(),
+        modules: Rc::new(FileModules::new()),
+        scheduler: event_loop.clone(),
+    };
+
+    let mut engine = match QuickJs::new(embedding) {
         Ok(engine) => engine,
         Err(error) => return fail(&error),
     };
 
-    match nerv_runtime::run_file(&mut engine, file) {
+    match nerv_runtime::run_file(&mut engine, &event_loop, file) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => fail(&error),
     }

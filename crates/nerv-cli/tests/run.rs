@@ -127,3 +127,62 @@ fn bare_imports_are_refused_for_now() {
     assert_eq!(output.status.code(), Some(1));
     assert!(stderr.contains("not 'left-pad'"), "{stderr}");
 }
+
+#[test]
+fn timers_and_microtasks_run_in_node_order() {
+    let output = run("timers.js");
+
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert_eq!(
+        text(&output.stdout),
+        "sync\nmicrotask\nqueueMicrotask\ntimeout 0\ninterval 1\ninterval 2\ninterval 3\n\
+         args x y\ntimeout 80\nnested\n"
+    );
+}
+
+#[test]
+fn top_level_await_waits_for_a_timer() {
+    let output = run("await.ts");
+
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert_eq!(text(&output.stdout), "waited at least 30 ms: true\n");
+}
+
+#[test]
+fn an_unhandled_rejection_ends_the_program() {
+    let output = run("unhandled.js");
+    let stderr = text(&output.stderr);
+
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(text(&output.stdout), "start\n");
+    assert!(
+        stderr.starts_with("Uncaught (in promise) Error: nobody catches this\n"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn a_rejection_handled_in_the_same_turn_is_fine() {
+    let output = run("handled-late.js");
+
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert_eq!(text(&output.stdout), "caught: caught in the same turn\n");
+}
+
+#[test]
+fn an_error_in_a_timer_ends_the_program() {
+    let output = run("timer-throws.js");
+    let stderr = text(&output.stderr);
+
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(text(&output.stdout), "");
+    assert!(stderr.starts_with("RangeError: from a timer\n"), "{stderr}");
+}
+
+#[test]
+fn a_top_level_await_that_never_settles_is_reported() {
+    let output = run("never-settles.js");
+
+    assert_eq!(output.status.code(), Some(1));
+    assert!(text(&output.stderr).contains("nothing is left to wait for"));
+}

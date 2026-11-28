@@ -2,40 +2,85 @@
 
 mod console;
 mod modules;
+mod rejections;
 mod stack;
+mod timers;
 
 use std::rc::Rc;
 
-use nerv_engine::{Engine, Modules, Output, ScriptError};
-use rquickjs::{Context, Ctx, Error, Module, Runtime};
+use nerv_engine::{Engine, Modules, Output, Scheduler, ScriptError};
+use rquickjs::promise::PromiseState;
+use rquickjs::{Context, Ctx, Error, Module, Persistent, Promise, Runtime, Value};
+
+use crate::rejections::SharedRejections;
+use crate::timers::SharedTimers;
+
+/// What the runtime hands to the engine when it is made.
+pub struct Embedding {
+    pub output: Output,
+    pub modules: Rc<dyn Modules>,
+    pub scheduler: Rc<dyn Scheduler>,
+}
 
 pub struct QuickJs {
-    // The context borrows from the runtime inside QuickJS, so the runtime has to outlive it.
+    // Persistent values and the context belong to the runtime, so they go first.
+    main: Option<Persistent<Promise<'static>>>,
+    timers: SharedTimers,
+    rejections: SharedRejections,
     context: Context,
     _runtime: Runtime,
     modules: Rc<dyn Modules>,
 }
 
 impl QuickJs {
-    pub fn new(output: Output, modules: Rc<dyn Modules>) -> Result<Self, ScriptError> {
+    pub fn new(embedding: Embedding) -> Result<Self, ScriptError> {
+        let Embedding {
+            output,
+            modules,
+            scheduler,
+        } = embedding;
+
         let runtime = Runtime::new().map_err(engine_error)?;
+        let timers = SharedTimers::default();
+        let rejections = SharedRejections::default();
 
         runtime.set_loader(
             modules::HostResolver::new(modules.clone()),
             modules::HostLoader::new(modules.clone()),
         );
+        rejections::track(&runtime, rejections.clone());
 
         let context = Context::full(&runtime).map_err(engine_error)?;
 
         context.with(|ctx| {
             console::install(&ctx, output, modules.clone())
+                .and_then(|()| timers::install(&ctx, timers.clone(), scheduler))
                 .map_err(|err| failure(&ctx, err, modules.as_ref()))
         })?;
 
         Ok(Self {
+            main: None,
+            timers,
+            rejections,
             context,
             _runtime: runtime,
             modules,
+        })
+    }
+
+    /// Runs `work`, then the microtasks it queued, and renders any exception for the user.
+    fn turn<T>(
+        &self,
+        work: impl FnOnce(&Ctx<'_>) -> rquickjs::Result<T>,
+    ) -> Result<T, ScriptError> {
+        let modules = self.modules.as_ref();
+
+        self.context.with(|ctx| {
+            let value = work(&ctx).map_err(|err| failure(&ctx, err, modules))?;
+
+            drain_jobs(&ctx).map_err(|err| failure(&ctx, err, modules))?;
+
+            Ok(value)
         })
     }
 }
@@ -43,14 +88,91 @@ impl QuickJs {
 impl Engine for QuickJs {
     fn run_main(&mut self, name: &str) -> Result<(), ScriptError> {
         let code = self.modules.load(name).map_err(ScriptError::new)?;
+        let promise = self.turn(|ctx| {
+            let promise = Module::evaluate(ctx.clone(), name, code)?;
+
+            Ok(Persistent::save(ctx, promise))
+        })?;
+
+        self.main = Some(promise);
+
+        Ok(())
+    }
+
+    fn main_result(&mut self) -> Option<Result<(), ScriptError>> {
+        let main = self.main.clone()?;
         let modules = self.modules.as_ref();
 
         self.context.with(|ctx| {
-            Module::evaluate(ctx.clone(), name, code)
-                .and_then(|promise| promise.finish::<()>())
-                .map_err(|err| failure(&ctx, err, modules))
+            let promise = main.restore(&ctx).ok()?;
+
+            match promise.state() {
+                PromiseState::Pending => None,
+                PromiseState::Resolved => Some(Ok(())),
+                PromiseState::Rejected => {
+                    let reason = promise.result::<Value>()?.err().map(|_| ctx.catch());
+
+                    Some(Err(ScriptError::new(console::describe_uncaught(
+                        reason.unwrap_or_else(|| Value::new_undefined(ctx.clone())),
+                        modules,
+                    ))))
+                }
+            }
         })
     }
+
+    fn fire_timer(&mut self, id: u64) -> Result<(), ScriptError> {
+        let Some(due) = self.timers.borrow_mut().take_due(id) else {
+            return Ok(());
+        };
+
+        self.turn(|ctx| {
+            let callback = due.callback.restore(ctx)?;
+            let args = due
+                .args
+                .into_iter()
+                .map(|arg| arg.restore(ctx))
+                .collect::<rquickjs::Result<Vec<Value>>>()?;
+
+            callback.call::<_, ()>((rquickjs::function::Rest(args),))
+        })
+    }
+
+    fn take_unhandled_rejection(&mut self) -> Option<ScriptError> {
+        let modules = self.modules.as_ref();
+        let main = self.main.clone();
+
+        self.context.with(|ctx| {
+            let main = main
+                .and_then(|main| main.restore(&ctx).ok())
+                .map(Promise::into_value);
+            let reason = self.rejections.borrow_mut().take(&ctx, main.as_ref())?;
+            let described = console::describe_uncaught(reason, modules);
+            let plain = described.strip_prefix("Uncaught ").unwrap_or(&described);
+
+            Some(ScriptError::new(format!("Uncaught (in promise) {plain}")))
+        })
+    }
+}
+
+impl Drop for QuickJs {
+    // Values kept from Rust must go before the runtime does, or QuickJS finds live objects
+    // while freeing itself. The JS functions still hold these tables, so they are emptied.
+    fn drop(&mut self) {
+        self.main = None;
+        self.timers.borrow_mut().clear();
+        self.rejections.borrow_mut().clear();
+    }
+}
+
+fn drain_jobs(ctx: &Ctx<'_>) -> rquickjs::Result<()> {
+    let Err(err) = ctx.drain_jobs() else {
+        return Ok(());
+    };
+
+    let value = err.into_value(ctx)?;
+
+    Err(ctx.throw(value))
 }
 
 /// Turns an engine error into what the user sees; a JS exception is rendered with its stack.

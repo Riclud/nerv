@@ -3,6 +3,7 @@
 
 use std::fmt;
 use std::rc::Rc;
+use std::time::Duration;
 
 /// Where a line printed by a script goes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,8 +51,28 @@ pub trait Modules {
     fn original_position(&self, name: &str, line: u32, column: u32) -> Option<(u32, u32)>;
 }
 
+/// The event loop as the engine sees it: the engine registers callbacks, the loop decides
+/// when they are due and calls the engine back.
+pub trait Scheduler {
+    /// Calls `Engine::fire_timer(id)` once `delay` has passed, and again every `delay` when
+    /// `repeat` is set, until the timer is cleared.
+    fn set_timer(&self, id: u64, delay: Duration, repeat: bool);
+
+    fn clear_timer(&self, id: u64);
+}
+
+/// What an engine has to give the runtime: the main module, then callbacks when the loop
+/// says so. Every call runs the microtasks it queued before returning.
 pub trait Engine {
-    /// Loads the module called `name` through `Modules`, runs it and returns once it has
-    /// finished.
+    /// Loads the module called `name` through `Modules` and starts it. A module with
+    /// top-level await keeps running in later turns; see `main_result`.
     fn run_main(&mut self, name: &str) -> Result<(), ScriptError>;
+
+    /// `None` while the main module still waits on a top-level await.
+    fn main_result(&mut self) -> Option<Result<(), ScriptError>>;
+
+    fn fire_timer(&mut self, id: u64) -> Result<(), ScriptError>;
+
+    /// A promise that was rejected and is still unhandled once the microtasks have run.
+    fn take_unhandled_rejection(&mut self) -> Option<ScriptError>;
 }
