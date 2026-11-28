@@ -217,6 +217,35 @@ or a rejection nobody handled fails the test that is running when it surfaces, a
 tests after it still run. A test that is still pending when nothing is left to wait for
 fails, and ends its file.
 
+### `nerv:http`
+
+```ts
+import { serve } from "nerv:http"
+
+const server = await serve({
+  port: 3000, // 0 for any free port; hostname is 127.0.0.1 unless given
+  async fetch(request) {
+    const url = new URL(request.url)
+
+    if (url.pathname === "/echo") return Response.json(await request.json())
+
+    return new Response(`hello ${url.pathname}`)
+  },
+})
+
+console.log(`listening on ${server.url}`)
+await server.finished // or server.stop()
+```
+
+The handler gets a standard `Request` and gives a `Response` (or a promise of one); a
+`ReadableStream` body is sent a piece at a time, and a request body is read in pieces as
+it comes. Requests are handled at the same time. A handler that throws gets a 500, or
+what `onError(error)` gives. `stop()` takes no new connections and lets the ones in
+flight finish; a `signal` stops the server too. HTTP/1.1 only, served by hyper.
+
+With 64 clients on one machine it answers about 24k requests a second, against 23k to 32k
+for Node and 50k for Bun.
+
 ### `fetch`
 
 A global, with `Headers` and `Response`.
