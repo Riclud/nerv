@@ -10,6 +10,9 @@ use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
+use std::panic::AssertUnwindSafe;
+
+use futures_util::FutureExt;
 use tokio::task::AbortHandle;
 
 use nerv_engine::{Completion, Engine, OpCall, OpError, Scheduler, ScriptError, Stop};
@@ -143,19 +146,16 @@ impl Scheduler for EventLoop {
         let done = self.done.clone();
 
         let task = self.tokio().spawn(async move {
-            let inner = tokio::spawn(future);
-
-            // Cancelling this task drops the guard, and the op with it: a task that is
-            // only dropped would carry on in the background.
-            let _guard = StopOnDrop(inner.abort_handle());
-
             // A panicking op must still answer, or its promise would wait for ever.
-            let result = inner.await.unwrap_or_else(|error| {
-                Err(OpError::new(
-                    "EIO",
-                    format!("EIO: op {name} failed: {error}"),
-                ))
-            });
+            let result = AssertUnwindSafe(future)
+                .catch_unwind()
+                .await
+                .unwrap_or_else(|_| {
+                    Err(OpError::new(
+                        "EIO",
+                        format!("EIO: op {name} failed: it panicked"),
+                    ))
+                });
 
             // The loop is gone only when the program has ended; nobody waits for the result.
             let _ = done.send(Completion { id, result });
@@ -175,15 +175,6 @@ impl Scheduler for EventLoop {
             Some(task) => task.abort(),
             None => self.ready.borrow_mut().retain(|ready| ready.id != id),
         }
-    }
-}
-
-/// Stops a Tokio task when dropped.
-struct StopOnDrop(AbortHandle);
-
-impl Drop for StopOnDrop {
-    fn drop(&mut self) {
-        self.0.abort();
     }
 }
 
