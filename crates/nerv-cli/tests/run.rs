@@ -717,6 +717,26 @@ fn node_fs_prints_what_node_prints() {
 }
 
 #[test]
+fn node_fs_reads_by_position_and_in_ranges_as_node_does() {
+    let output = run_in_temp_dir("node-fs-ranges.js", |_| {});
+    let expected =
+        std::fs::read_to_string(script("node-fs-ranges.expected")).expect("the expected output");
+
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert_eq!(text(&output.stdout), expected);
+}
+
+#[test]
+fn bun_file_slice_reads_only_its_range_as_bun_does() {
+    let output = run_in_temp_dir("bun-file-slice.js", |_| {});
+    let expected =
+        std::fs::read_to_string(script("bun-file-slice.expected")).expect("the expected output");
+
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert_eq!(text(&output.stdout), expected);
+}
+
+#[test]
 fn a_file_handle_reads_from_a_position() {
     let output = run_in_temp_dir("fs-ranges.js", |_| {});
 
@@ -729,16 +749,6 @@ fn a_file_handle_reads_from_a_position() {
 345
 "#
     );
-}
-
-#[test]
-fn bun_file_slice_reads_only_its_range_as_bun_does() {
-    let output = run_in_temp_dir("bun-file-slice.js", |_| {});
-    let expected =
-        std::fs::read_to_string(script("bun-file-slice.expected")).expect("the expected output");
-
-    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
-    assert_eq!(text(&output.stdout), expected);
 }
 
 #[test]

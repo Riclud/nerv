@@ -5,7 +5,7 @@ import { EventEmitter } from "node:events"
 import { dirname, resolve } from "node:path"
 
 // Node's fs over nerv's file calls, in its three styles: `readFileSync` blocks as it does
-// in Node, `fs.promises` and the callbacks go through the event loop. Streams are not here yet.
+// in Node, `fs.promises` and the callbacks go through the event loop. Streams are `createReadStream` only.
 
 const toPath = (path) => {
   if (typeof path === "string") return path
@@ -402,7 +402,174 @@ export const accessSync = (path, _mode = constants.F_OK) => {
 
 // The promise style, as `fs.promises` and `node:fs/promises`.
 
+// Files opened for reading by number. Each read asks the system for the bytes at an offset,
+// so nothing but the path and the position is kept here.
+const descriptors = new Map()
+
+let nextDescriptor = 20
+
+const badDescriptor = (call) => fail("EBADF", `bad file descriptor, ${call}`)
+
+const readFlags = (flags) => {
+  if (flags === undefined || flags === "r" || flags === "rs" || flags === "sr" || flags === 0) return
+
+  throw fail("ENOSYS", `opening a file for anything but reading is not supported here, open`)
+}
+
+const register = (path) => {
+  const fd = nextDescriptor++
+
+  descriptors.set(fd, { path, position: 0 })
+
+  return fd
+}
+
+const lookup = (fd, call) => {
+  const entry = descriptors.get(fd)
+
+  if (entry === undefined) throw badDescriptor(call)
+
+  return entry
+}
+
+// What readSync and the handle's read take after the buffer: the arguments in one of Node's
+// shapes, as an offset, a length and a position (null for the current one).
+const readArguments = (buffer, offsetOrOptions, length, position) => {
+  if (!(buffer instanceof Uint8Array)) {
+    throw Object.assign(new TypeError('The "buffer" argument must be an instance of Buffer, TypedArray, or DataView'), {
+      code: "ERR_INVALID_ARG_TYPE",
+    })
+  }
+
+  const options = offsetOrOptions !== null && typeof offsetOrOptions === "object"
+  const offset = (options ? offsetOrOptions.offset : offsetOrOptions) ?? 0
+  const size = (options ? offsetOrOptions.length : length) ?? buffer.byteLength - offset
+  const at = options ? offsetOrOptions.position : position
+
+  if (offset < 0 || offset > buffer.byteLength) {
+    throw Object.assign(new RangeError(`The value of "offset" is out of range. It must be >= 0 && <= ${buffer.byteLength}. Received ${offset}`), {
+      code: "ERR_OUT_OF_RANGE",
+    })
+  }
+
+  if (size < 0 || offset + size > buffer.byteLength) {
+    throw Object.assign(new RangeError(`The value of "length" is out of range. It must be >= 0 && <= ${buffer.byteLength - offset}. Received ${size}`), {
+      code: "ERR_OUT_OF_RANGE",
+    })
+  }
+
+  return { offset, size, at: at === null || at === undefined || at < 0 ? null : Number(at) }
+}
+
+const MAX_PIECE = 16 * 1024 * 1024
+
+const fill = (buffer, offset, bytes) => {
+  buffer.set(bytes, offset)
+
+  return bytes.length
+}
+
+export const openSync = (path, flags = undefined, _mode = undefined) => {
+  readFlags(flags)
+  opSync("fs.readAt", toPath(path), 0, 0)
+
+  return register(toPath(path))
+}
+
+export const closeSync = (fd) => {
+  if (!descriptors.delete(fd)) throw badDescriptor("close")
+}
+
+/** Reads into `buffer` and gives how many bytes came; from `position`, or from where the last read stopped. */
+export const readSync = (fd, buffer, offsetOrOptions = undefined, length = undefined, position = undefined) => {
+  const entry = lookup(fd, "read")
+  const { offset, size, at } = readArguments(buffer, offsetOrOptions, length, position)
+
+  let read = 0
+
+  for (let from = at ?? entry.position; read < size; ) {
+    const bytes = opSync("fs.readAt", entry.path, from + read, Math.min(size - read, MAX_PIECE))
+
+    if (bytes.length === 0) break
+
+    fill(buffer, offset + read, bytes)
+    read += bytes.length
+  }
+
+  if (at === null) entry.position += read
+
+  return read
+}
+
+/** A file opened with `fs.promises.open`: read by pieces, closed when done. */
+export class FileHandle {
+  #fd
+
+  constructor(fd) {
+    this.#fd = fd
+  }
+
+  get fd() {
+    return this.#fd
+  }
+
+  async read(bufferOrOptions = undefined, offsetOrOptions = undefined, length = undefined, position = undefined) {
+    const entry = lookup(this.#fd, "read")
+    const given = bufferOrOptions instanceof Uint8Array
+    const settings = given ? undefined : bufferOrOptions
+    const buffer = given ? bufferOrOptions : (settings?.buffer ?? Buffer.alloc(16384))
+    const { offset, size, at } = given
+      ? readArguments(buffer, offsetOrOptions, length, position)
+      : readArguments(buffer, settings ?? {}, undefined, undefined)
+
+    let read = 0
+
+    for (let from = at ?? entry.position; read < size; ) {
+      const bytes = await files.readAt(entry.path, from + read, Math.min(size - read, MAX_PIECE))
+
+      if (bytes.length === 0) break
+
+      fill(buffer, offset + read, bytes)
+      read += bytes.length
+    }
+
+    if (at === null) entry.position += read
+
+    return { bytesRead: read, buffer }
+  }
+
+  async readFile(options = undefined) {
+    const entry = lookup(this.#fd, "read")
+    const encoding = encodingOf(options)
+    const bytes = await files.readRange(entry.path, entry.position, Infinity)
+
+    entry.position += bytes.length
+
+    return decoded(bytes, encoding)
+  }
+
+  async stat() {
+    return new Stats(await files.stat(lookup(this.#fd, "fstat").path))
+  }
+
+  async close() {
+    descriptors.delete(this.#fd)
+  }
+
+  [Symbol.asyncDispose]() {
+    return this.close()
+  }
+}
+
+const openHandle = async (path, flags = undefined, _mode = undefined) => {
+  readFlags(flags)
+  await files.readAt(toPath(path), 0, 0)
+
+  return new FileHandle(register(toPath(path)))
+}
+
 export const promises = {
+  open: openHandle,
   readFile: async (path, options = undefined) => {
     const encoding = encodingOf(options)
 
@@ -705,6 +872,223 @@ promises.watch = async function* (path, options = {}) {
   }
 }
 
+const STREAM_CHUNK = 64 * 1024
+
+const rangeError = (name, value) => {
+  return Object.assign(new RangeError(`The value of "${name}" is out of range. Received ${value}`), { code: "ERR_OUT_OF_RANGE" })
+}
+
+/**
+ * A file read as a stream, as Node's fs.ReadStream: `data`, `end`, `close` and `error`
+ * events, `pipe`, async iteration, `destroy`. Only `start` to `end` (inclusive) is read, a
+ * `highWaterMark` of bytes at a time. There is no `readable` event.
+ */
+export class ReadStream extends EventEmitter {
+  #handle = null
+  #position
+  #last
+  #size
+  #decoder = null
+  #flowing = false
+  #running = false
+  #opening = null
+  #ended = false
+
+  constructor(path, options = undefined) {
+    super()
+
+    const settings = typeof options === "string" ? { encoding: options } : (options ?? {})
+
+    this.path = toPath(path)
+    this.start = settings.start
+    this.end = settings.end ?? Infinity
+    this.bytesRead = 0
+    this.destroyed = false
+    this.readable = true
+    this.pending = true
+    this.#position = settings.start ?? 0
+    this.#last = this.end
+    this.#size = settings.highWaterMark ?? STREAM_CHUNK
+
+    if (this.#position > this.#last) throw rangeError("start", this.#position)
+
+    if (settings.encoding) this.setEncoding(settings.encoding)
+
+    // Opened once the caller had the chance to listen, as Node does.
+    queueMicrotask(() => void this.#open())
+  }
+
+  get readableFlowing() {
+    return this.#flowing
+  }
+
+  setEncoding(encoding) {
+    this.#decoder = encoding === "utf8" || encoding === "utf-8" ? new TextDecoder() : { encoding }
+
+    return this
+  }
+
+  #text(bytes, final) {
+    if (this.#decoder === null) return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+
+    if (this.#decoder instanceof TextDecoder) return this.#decoder.decode(bytes, { stream: !final })
+
+    return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString(this.#decoder.encoding)
+  }
+
+  #open() {
+    this.#opening ??= files.open(this.path).then(
+      (handle) => {
+        if (this.destroyed) return void handle.close()
+
+        this.#handle = handle
+        this.fd = register(this.path)
+        this.pending = false
+        this.emit("open", this.fd)
+        this.emit("ready")
+      },
+      (error) => this.destroy(error),
+    )
+
+    return this.#opening
+  }
+
+  // The next piece, or null at the end.
+  async #next() {
+    await this.#open()
+
+    if (this.destroyed || this.#handle === null) return null
+
+    const size = Math.min(this.#size, this.#last - this.#position + 1)
+    const piece = size > 0 ? await this.#handle.read(size, this.#position) : null
+
+    if (piece === null) return null
+
+    this.#position += piece.length
+    this.bytesRead += piece.length
+
+    return piece
+  }
+
+  async #run() {
+    if (this.#running) return
+
+    this.#running = true
+
+    try {
+      while (this.#flowing && !this.destroyed) {
+        const piece = await this.#next()
+
+        if (this.destroyed) return
+
+        if (piece === null) return this.#finish()
+
+        this.emit("data", this.#text(piece, false))
+      }
+    } catch (error) {
+      this.destroy(error)
+    } finally {
+      this.#running = false
+    }
+  }
+
+  #finish() {
+    if (this.#ended) return
+
+    this.#ended = true
+    this.readable = false
+
+    const rest = this.#decoder instanceof TextDecoder ? this.#decoder.decode() : ""
+
+    if (rest !== "") this.emit("data", rest)
+
+    this.emit("end")
+    this.destroy()
+  }
+
+  on(event, listener) {
+    super.on(event, listener)
+
+    if (event === "data" && !this.#flowing) this.resume()
+
+    return this
+  }
+
+  addListener(event, listener) {
+    return this.on(event, listener)
+  }
+
+  pause() {
+    this.#flowing = false
+
+    return this
+  }
+
+  resume() {
+    this.#flowing = true
+    void this.#run()
+
+    return this
+  }
+
+  pipe(destination, options = undefined) {
+    this.on("data", (chunk) => {
+      if (destination.write(chunk) === false) {
+        this.pause()
+        destination.once("drain", () => this.resume())
+      }
+    })
+
+    if (options?.end !== false) this.once("end", () => destination.end())
+
+    return destination
+  }
+
+  async *[Symbol.asyncIterator]() {
+    try {
+      for (;;) {
+        const piece = await this.#next()
+
+        if (piece === null) return
+
+        yield this.#text(piece, false)
+      }
+    } finally {
+      this.destroy()
+    }
+  }
+
+  destroy(error = undefined) {
+    if (this.destroyed) return this
+
+    this.destroyed = true
+    this.readable = false
+    descriptors.delete(this.fd)
+
+    void (async () => {
+      try {
+        await this.#handle?.close()
+      } catch {
+        // The file is going away either way; the stream's own error, if any, is the news.
+      }
+
+      if (error) this.emit("error", error)
+
+      this.emit("close")
+    })()
+
+    return this
+  }
+
+  close(done = undefined) {
+    if (done) this.once("close", done)
+
+    return this.destroy()
+  }
+}
+
+export const createReadStream = (path, options = undefined) => new ReadStream(path, options)
+
 // Deprecated in Node and kept there: the callback gets only a boolean.
 export const exists = (path, done) => {
   files.exists(toPath(path)).then(done, () => done(false))
@@ -736,6 +1120,11 @@ export default {
   accessSync,
   mkdtempSync,
   chmodSync,
+  openSync,
+  closeSync,
+  readSync,
+  createReadStream,
+  ReadStream,
   promises,
   readFile,
   writeFile,

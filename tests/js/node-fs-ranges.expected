@@ -1,0 +1,20 @@
+6 234567
+6 012345
+6 6789ab
+2 ij
+0
+EBADF
+ENOENT
+3 567 20
+5 fghij
+[ '345678', 'end,close' ]
+[ '345678', 'end,close' ]
+[ '0123456789abcdefghij', 'end,close' ]
+[ 'fghij', 'end,close' ]
+[ '', 'end,close' ]
+[ '0123456789abcdefghij', 'end,close' ]
+123
+4
+2
+err ENOENT
+1 true
