@@ -3,6 +3,7 @@
 mod event_loop;
 mod modules;
 mod ops;
+mod packages;
 mod resources;
 mod typescript;
 

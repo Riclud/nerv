@@ -7,7 +7,7 @@ use std::path::{Component, Path, PathBuf};
 use nerv_engine::Modules;
 use oxc_sourcemap::SourceMap;
 
-use crate::typescript;
+use crate::{packages, typescript};
 
 /// Modules that ship inside nerv, by name.
 const BUILTINS: [(&str, &str); 11] = [
@@ -76,13 +76,19 @@ impl Modules for FileModules {
             return Ok(name.to_string());
         }
 
-        if !is_path(specifier) {
+        if specifier.starts_with("node:") {
             return Err(format!(
-                "only relative and absolute paths can be imported for now, not '{specifier}'"
+                "Node's own modules are not here, so '{specifier}' cannot be imported; \
+                 nerv has its own: nerv:fs, nerv:process, nerv:hash"
             ));
         }
 
         let dir = Path::new(base).parent().unwrap_or(Path::new("/"));
+
+        if !is_path(specifier) {
+            return packages::resolve(dir, specifier)
+                .map(|path| path.to_string_lossy().into_owned());
+        }
 
         find(&normalize(&dir.join(specifier))).map(|path| path.to_string_lossy().into_owned())
     }
@@ -156,7 +162,7 @@ fn is_path(specifier: &str) -> bool {
 }
 
 // Only for the path in messages and the lookup; canonicalize settles symlinks afterwards.
-fn normalize(path: &Path) -> PathBuf {
+pub(crate) fn normalize(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
 
     for component in path.components() {
@@ -172,18 +178,42 @@ fn normalize(path: &Path) -> PathBuf {
     out
 }
 
+/// What a path without its extension may stand for, in this order, as Bun and bundlers
+/// read it: code built for them imports `./types` and means `./types.js`.
+const EXTENSIONS: [&str; 5] = ["ts", "tsx", "js", "mjs", "mts"];
+
 /// The real path of a module file. TypeScript code imports its own files as `./x.js`, so
-/// a missing `.js` falls back to the `.ts` next to it.
-fn find(path: &Path) -> Result<PathBuf, String> {
-    if let Ok(found) = std::fs::canonicalize(path) {
-        return Ok(found);
+/// a missing `.js` falls back to the `.ts` next to it; a path with no such file is tried
+/// with the usual extensions, and a directory by its `index` file.
+pub(crate) fn find(path: &Path) -> Result<PathBuf, String> {
+    if path.is_file() {
+        return real(path);
     }
 
     let is_js = path.extension().is_some_and(|extension| extension == "js");
 
-    if is_js && let Ok(found) = std::fs::canonicalize(path.with_extension("ts")) {
-        return Ok(found);
+    if is_js && path.with_extension("ts").is_file() {
+        return real(&path.with_extension("ts"));
     }
 
-    Err(format!("cannot find module {}", path.display()))
+    let mut candidates = EXTENSIONS
+        .map(|extension| {
+            let mut name = path.as_os_str().to_owned();
+
+            name.push(format!(".{extension}"));
+
+            PathBuf::from(name)
+        })
+        .to_vec();
+
+    candidates.extend(EXTENSIONS.map(|extension| path.join(format!("index.{extension}"))));
+
+    match candidates.iter().find(|candidate| candidate.is_file()) {
+        Some(found) => real(found),
+        None => Err(format!("cannot find module {}", path.display())),
+    }
+}
+
+fn real(path: &Path) -> Result<PathBuf, String> {
+    std::fs::canonicalize(path).map_err(|error| format!("cannot read {}: {error}", path.display()))
 }

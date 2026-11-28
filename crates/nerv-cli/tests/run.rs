@@ -168,12 +168,119 @@ fn a_missing_import_names_the_file() {
 }
 
 #[test]
-fn bare_imports_are_refused_for_now() {
-    let output = run("bare-import.js");
-    let stderr = text(&output.stderr);
+fn bare_imports_find_packages_in_node_modules() {
+    let dir =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("packages-{}", std::process::id()));
+    let files = [
+        (
+            "main.js",
+            r#"import plain from "plain"
+import { add } from "@scope/tools"
+import { twice } from "@scope/tools/math/twice"
+import viaModule from "both-fields"
+import bare from "no-manifest"
+import typed from "typed"
 
-    assert_eq!(output.status.code(), Some(1));
-    assert!(stderr.contains("not 'left-pad'"), "{stderr}");
+console.log(plain, add(1, 2), twice(4), viaModule, bare, typed)
+
+const failure = async (specifier) => {
+  try {
+    await import(specifier)
+  } catch (error) {
+    return error.message.split(": ").slice(1).join(": ")
+  }
+}
+
+console.log(await failure("@scope/tools/hidden"))
+console.log(await failure("missing-package"))
+console.log(await failure("node:fs"))
+console.log(await failure("escapes"))
+"#,
+        ),
+        (
+            "node_modules/plain/package.json",
+            r#"{ "name": "plain", "main": "lib/main.js" }"#,
+        ),
+        (
+            "node_modules/plain/lib/main.js",
+            "import { word } from \"dep\"\nimport { a } from \"./words\"\nimport { b } from \"./parts\"\n\
+             export default `plain+${word}${a}${b}`\n",
+        ),
+        (
+            "node_modules/plain/lib/words.js",
+            "export const a = \"+a\"\n",
+        ),
+        (
+            "node_modules/plain/lib/parts/index.ts",
+            "export const b: string = \"+b\"\n",
+        ),
+        ("node_modules/dep/index.js", "export const word = \"dep\"\n"),
+        (
+            "node_modules/@scope/tools/package.json",
+            r#"{
+  "exports": {
+    ".": { "require": "./cjs.cjs", "node": "./node.js", "import": "./esm/index.js" },
+    "./math/*": "./esm/math/*.js"
+  }
+}"#,
+        ),
+        (
+            "node_modules/@scope/tools/esm/index.js",
+            "export const add = (a, b) => a + b\n",
+        ),
+        (
+            "node_modules/@scope/tools/esm/math/twice.js",
+            "export const twice = (n) => n * 2\n",
+        ),
+        (
+            "node_modules/both-fields/package.json",
+            r#"{ "module": "esm.js", "main": "cjs.js" }"#,
+        ),
+        (
+            "node_modules/both-fields/esm.js",
+            "export default \"module field\"\n",
+        ),
+        (
+            "node_modules/no-manifest/index.js",
+            "export default \"index.js\"\n",
+        ),
+        (
+            "node_modules/typed/package.json",
+            r#"{ "exports": "./src/index.ts" }"#,
+        ),
+        (
+            "node_modules/typed/src/index.ts",
+            "const name: string = \"typescript\"\n\nexport default name\n",
+        ),
+        (
+            "node_modules/escapes/package.json",
+            r#"{ "main": "../dep/index.js" }"#,
+        ),
+    ];
+
+    for (path, content) in files {
+        let path = dir.join(path);
+
+        std::fs::create_dir_all(path.parent().unwrap()).expect("the directory is made");
+        std::fs::write(path, content).expect("the file is written");
+    }
+
+    let output = nerv(&["run", dir.join("main.js").to_str().unwrap()]);
+    let real_dir = std::fs::canonicalize(&dir).expect("the directory is there");
+
+    std::fs::remove_dir_all(&dir).expect("the temp directory is removed");
+
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert_eq!(
+        text(&output.stdout),
+        "plain+dep+a+b 3 8 module field index.js typescript\n\
+         './hidden' is not exported by package '@scope/tools' (see its package.json)\n\
+         cannot find package 'missing-package' in node_modules above DIR\n\
+         Node's own modules are not here, so 'node:fs' cannot be imported; nerv has its own: \
+         nerv:fs, nerv:process, nerv:hash\n\
+         package 'escapes' points outside itself: ../dep/index.js\n"
+            .replace("DIR", &real_dir.to_string_lossy())
+    );
 }
 
 #[test]
