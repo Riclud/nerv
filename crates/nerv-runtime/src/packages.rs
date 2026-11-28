@@ -1,18 +1,40 @@
 //! Bare imports: `import x from "pkg"` finds `node_modules/pkg` in the importing file's
 //! directory or above it, then the file through `package.json`, the way Node does for ES
 //! modules: `exports` (with subpaths, `*` patterns and conditions), else `module`, `main`
-//! or `index.js`. CommonJS is not run.
+//! or `index.js`. `require` finds packages the same way, with its own conditions and `main`.
 
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-/// The conditions nerv answers to in `exports`, besides `default`. `node` is not one of
-/// them: code under it expects Node's own modules, which are not here.
-const CONDITIONS: [&str; 2] = ["nerv", "import"];
+/// Who asks: an `import` or a `require`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    Import,
+    Require,
+}
 
-/// The file that `specifier` names, imported from a file in `dir`.
-pub fn resolve(dir: &Path, specifier: &str) -> Result<PathBuf, String> {
+impl Mode {
+    /// The conditions nerv answers to in `exports`, besides `default`. `node` is not one of
+    /// them: code under it expects Node's own modules, which are not here.
+    fn conditions(self) -> [&'static str; 2] {
+        match self {
+            Self::Import => ["nerv", "import"],
+            Self::Require => ["nerv", "require"],
+        }
+    }
+
+    /// The fields that name the entry of a package without `exports`.
+    fn entry_fields(self) -> &'static [&'static str] {
+        match self {
+            Self::Import => &["module", "main"],
+            Self::Require => &["main"],
+        }
+    }
+}
+
+/// The file that `specifier` names, imported or required from a file in `dir`.
+pub fn resolve(dir: &Path, specifier: &str, mode: Mode) -> Result<PathBuf, String> {
     let (name, subpath) = split(specifier)?;
     let root = find_package(dir, name).ok_or_else(|| {
         format!(
@@ -27,24 +49,24 @@ pub fn resolve(dir: &Path, specifier: &str) -> Result<PathBuf, String> {
         .as_ref()
         .and_then(|manifest| manifest.get("exports"))
     {
-        let target = exported(exports, &subpath).ok_or_else(|| {
+        let target = exported(exports, &subpath, mode).ok_or_else(|| {
             format!("'{subpath}' is not exported by package '{name}' (see its package.json)")
         })?;
 
-        return inside(&root, &target, name);
+        return inside(&root, &target, name, mode);
     }
 
     if subpath != "." {
-        return inside(&root, &subpath, name);
+        return inside(&root, &subpath, name, mode);
     }
 
     let entry = manifest.as_ref().and_then(|manifest| {
-        ["module", "main"]
-            .into_iter()
-            .find_map(|field| manifest.get(field)?.as_str())
+        mode.entry_fields()
+            .iter()
+            .find_map(|field| manifest.get(*field)?.as_str())
     });
 
-    inside(&root, entry.unwrap_or("index.js"), name)
+    inside(&root, entry.unwrap_or("index.js"), name, mode)
 }
 
 /// The package name and the subpath in it: `@a/b/c` is `@a/b` and `./c`.
@@ -91,7 +113,7 @@ fn read_manifest(root: &Path) -> Result<Option<Value>, String> {
 }
 
 /// The target `exports` gives for the subpath, as a path relative to the package.
-fn exported(exports: &Value, subpath: &str) -> Option<String> {
+fn exported(exports: &Value, subpath: &str, mode: Mode) -> Option<String> {
     // A string, an array or an object of conditions stands for "." alone.
     let only_main = match exports {
         Value::Object(map) => !map.keys().any(|key| key.starts_with('.')),
@@ -99,13 +121,15 @@ fn exported(exports: &Value, subpath: &str) -> Option<String> {
     };
 
     if only_main {
-        return (subpath == ".").then(|| target(exports, None)).flatten();
+        return (subpath == ".")
+            .then(|| target(exports, None, mode))
+            .flatten();
     }
 
     let map = exports.as_object()?;
 
     if let Some(exact) = map.get(subpath) {
-        return target(exact, None);
+        return target(exact, None, mode);
     }
 
     // Of the `*` patterns that match, the one with the longest part before the star wins.
@@ -119,12 +143,12 @@ fn exported(exports: &Value, subpath: &str) -> Option<String> {
         })
         .max_by_key(|((length, _), _)| *length)?;
 
-    target(pattern.1, Some(star))
+    target(pattern.1, Some(star), mode)
 }
 
 /// Follows a target: a `./` path, the first usable entry of an array, or the first
 /// condition nerv answers to. `null` means not exported.
-fn target(value: &Value, star: Option<&str>) -> Option<String> {
+fn target(value: &Value, star: Option<&str>, mode: Mode) -> Option<String> {
     match value {
         Value::String(path) => {
             if !path.starts_with("./") {
@@ -133,17 +157,19 @@ fn target(value: &Value, star: Option<&str>) -> Option<String> {
 
             Some(star.map_or_else(|| path.clone(), |star| path.replace('*', star)))
         }
-        Value::Array(items) => items.iter().find_map(|item| target(item, star)),
+        Value::Array(items) => items.iter().find_map(|item| target(item, star, mode)),
         Value::Object(conditions) => conditions
             .iter()
-            .filter(|(key, _)| key.as_str() == "default" || CONDITIONS.contains(&key.as_str()))
-            .find_map(|(_, value)| target(value, star)),
+            .filter(|(key, _)| {
+                key.as_str() == "default" || mode.conditions().contains(&key.as_str())
+            })
+            .find_map(|(_, value)| target(value, star, mode)),
         _ => None,
     }
 }
 
 /// The target as a file in the package. One that climbs out of it is refused.
-fn inside(root: &Path, relative: &str, name: &str) -> Result<PathBuf, String> {
+fn inside(root: &Path, relative: &str, name: &str, mode: Mode) -> Result<PathBuf, String> {
     let path = crate::modules::normalize(&root.join(relative));
 
     if !path.starts_with(crate::modules::normalize(root)) {
@@ -152,7 +178,10 @@ fn inside(root: &Path, relative: &str, name: &str) -> Result<PathBuf, String> {
         ));
     }
 
-    crate::modules::find(&path)
+    match mode {
+        Mode::Import => crate::modules::find(&path),
+        Mode::Require => crate::commonjs::file(&path),
+    }
 }
 
 #[cfg(test)]
@@ -181,28 +210,43 @@ mod tests {
             "./data.json": "./data.json",
         });
 
-        assert_eq!(exported(&exports, ".").as_deref(), Some("./esm.js"));
         assert_eq!(
-            exported(&exports, "./feature").as_deref(),
+            exported(&exports, ".", Mode::Import).as_deref(),
+            Some("./esm.js")
+        );
+        assert_eq!(
+            exported(&exports, "./feature", Mode::Import).as_deref(),
             Some("./feature.js")
         );
         assert_eq!(
-            exported(&exports, "./lib/a/b").as_deref(),
+            exported(&exports, "./lib/a/b", Mode::Import).as_deref(),
             Some("./dist/a/b.js")
         );
-        assert_eq!(exported(&exports, "./lib/private/x"), None);
-        assert_eq!(exported(&exports, "./other"), None);
+        assert_eq!(exported(&exports, "./lib/private/x", Mode::Import), None);
+        assert_eq!(exported(&exports, "./other", Mode::Import), None);
 
         assert_eq!(
-            exported(&json!("./main.js"), ".").as_deref(),
+            exported(&json!("./main.js"), ".", Mode::Import).as_deref(),
             Some("./main.js")
         );
-        assert_eq!(exported(&json!("./main.js"), "./x"), None);
+        assert_eq!(exported(&json!("./main.js"), "./x", Mode::Import), None);
         assert_eq!(
-            exported(&json!({ "require": "./c.js", "default": "./d.js" }), ".").as_deref(),
+            exported(
+                &json!({ "require": "./c.js", "default": "./d.js" }),
+                ".",
+                Mode::Import
+            )
+            .as_deref(),
             Some("./d.js")
         );
-        assert_eq!(exported(&json!({ "require": "./c.js" }), "."), None);
-        assert_eq!(exported(&json!("../outside.js"), "."), None);
+        assert_eq!(
+            exported(&json!({ "require": "./c.js" }), ".", Mode::Import),
+            None
+        );
+        assert_eq!(
+            exported(&exports, ".", Mode::Require).as_deref(),
+            Some("./cjs.js")
+        );
+        assert_eq!(exported(&json!("../outside.js"), ".", Mode::Import), None);
     }
 }

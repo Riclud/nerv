@@ -7,6 +7,7 @@ mod inspect;
 mod modules;
 mod ops;
 mod rejections;
+mod script;
 mod stack;
 mod text;
 mod timers;

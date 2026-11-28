@@ -67,7 +67,7 @@ show(new Set(Array.from({ length: 120 }, (_, i) => i)).size, [..."abcdefghij"])
 // Errors: extra own properties. The stacks are made up, so they read the same everywhere;
 // QuickJS keeps the "Name: message" line out of `stack`, V8 puts it in.
 const withStack = (error, frames) => {
-  const head = globalThis.process ? `${error.name}: ${error.message}\n` : ""
+  const head = globalThis.process?.release?.name === "node" ? `${error.name}: ${error.message}\n` : ""
 
   error.stack = head + frames
 

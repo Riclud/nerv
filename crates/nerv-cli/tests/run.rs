@@ -296,6 +296,132 @@ fn scripts_cannot_import_the_internal_modules() {
     );
 }
 
+/// Writes `files` under a fresh directory and runs its `main.js`.
+fn run_tree(name: &str, files: &[(&str, &str)]) -> (Output, PathBuf) {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}-{}", std::process::id()));
+
+    for (path, content) in files {
+        let path = dir.join(path);
+
+        std::fs::create_dir_all(path.parent().unwrap()).expect("the directory is made");
+        std::fs::write(path, content).expect("the file is written");
+    }
+
+    let output = nerv(&["run", dir.join("main.js").to_str().unwrap()]);
+    let real_dir = std::fs::canonicalize(&dir).expect("the directory is there");
+
+    std::fs::remove_dir_all(&dir).expect("the temp directory is removed");
+
+    (output, real_dir)
+}
+
+#[test]
+fn commonjs_packages_are_required_and_imported() {
+    let main = r#"import counter, { count, label } from "counter"
+import dual from "dual"
+import names from "reexports"
+import { inner, outer } from "reexports"
+import data from "./data.json"
+
+console.log(count(), count(), label, counter.dir.endsWith("node_modules/counter"))
+console.log(dual, names.outer, inner, outer, data.list)
+console.log(typeof process, process.platform === "linux", process.argv.length, process.env.HOME !== undefined)
+
+const { failures } = await import("failing")
+
+for (const failure of failures) console.log(failure)
+
+try {
+  await import("throws")
+} catch (error) {
+  console.log(error.message, error.stack.split("\n")[0].trim().replace(/^.*node_modules/, "…"))
+}
+"#;
+    let files = [
+        ("main.js", main),
+        ("data.json", r#"{ "list": [1, 2] }"#),
+        (
+            "node_modules/counter/index.js",
+            "const { start } = require(\"./lib/start\")\nconst config = require(\"./config.json\")\n\
+             let n = start\n\
+             exports.count = () => ++n\nexports.label = config.label\nexports.dir = __dirname\n\
+             module.exports.same = require(\"./lib/start\") === require(\"./lib/start.js\")\n",
+        ),
+        ("node_modules/counter/lib/start.js", "exports.start = 10\n"),
+        (
+            "node_modules/counter/config.json",
+            r#"{ "label": "from json" }"#,
+        ),
+        (
+            "node_modules/dual/package.json",
+            r#"{ "exports": { ".": { "import": "./esm.mjs", "require": "./cjs.cjs" } } }"#,
+        ),
+        ("node_modules/dual/esm.mjs", "export default \"esm side\"\n"),
+        (
+            "node_modules/dual/cjs.cjs",
+            "module.exports = \"cjs side\"\n",
+        ),
+        (
+            "node_modules/reexports/index.js",
+            "\"use strict\";\nvar __exportStar = (m, e) => Object.assign(e, m);\n\
+             __exportStar(require(\"./inner\"), exports);\nmodule.exports.outer = \"outer\"\n",
+        ),
+        (
+            "node_modules/reexports/inner.js",
+            "Object.defineProperty(exports, \"inner\", { enumerable: true, get: () => \"inner\" })\n",
+        ),
+        (
+            "node_modules/failing/index.js",
+            "const attempt = (f) => { try { f(); return \"no error\" } catch (e) { return [e.code, e.message.replace(/ from .*: /, \": \")].join(\" \") } }\n\
+             exports.failures = [\n\
+               attempt(() => require(\"fs\")),\n\
+               attempt(() => require(\"node:path\")),\n\
+               attempt(() => require(\"./esm.mjs\")),\n\
+               attempt(() => require(\"./missing\")),\n\
+               attempt(() => require(\"nerv:fs\")),\n\
+               require.resolve(\"./esm.mjs\").endsWith(\"failing/esm.mjs\"),\n\
+               require(\"./cycle-a\").seen,\n\
+             ]\n",
+        ),
+        ("node_modules/failing/esm.mjs", "export const x = 1\n"),
+        (
+            "node_modules/failing/cycle-a.js",
+            "exports.early = \"early\"\nexports.seen = require(\"./cycle-b\").saw\n",
+        ),
+        (
+            "node_modules/failing/cycle-b.js",
+            "exports.saw = require(\"./cycle-a\").early\n",
+        ),
+        (
+            "node_modules/throws/index.js",
+            "// one\n// two\nthrow new Error(\"thrown on line 3\")\n",
+        ),
+    ];
+
+    let (output, dir) = run_tree("commonjs", &files);
+    let failing = dir.join("node_modules/failing");
+    let failing = failing.display();
+
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert_eq!(
+        text(&output.stdout),
+        format!(
+            "11 12 from json true\n\
+             esm side outer inner outer [ 1, 2 ]\n\
+             object true 2 true\n\
+             MODULE_NOT_FOUND cannot require 'fs': Node's module 'fs' is not here\n\
+             MODULE_NOT_FOUND cannot require 'node:path': Node's module 'path' is not here\n\
+             ERR_REQUIRE_ESM cannot require the ES module {failing}/esm.mjs; import it\n\
+             MODULE_NOT_FOUND cannot require './missing': cannot find module {failing}/missing\n\
+             MODULE_NOT_FOUND cannot require 'nerv:fs': 'nerv:fs' is an ES module; import it, \
+             since require cannot wait for it\n\
+             true\n\
+             early\n\
+             thrown on line 3 …/throws/index.js:3:11)\n"
+        )
+    );
+}
+
 #[test]
 fn timers_and_microtasks_run_in_node_order() {
     let output = run("timers.js");

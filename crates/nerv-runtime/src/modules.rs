@@ -1,16 +1,16 @@
 //! Modules from the file system: relative imports, TypeScript compiled on load.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 
 use nerv_engine::Modules;
 use oxc_sourcemap::SourceMap;
 
-use crate::{packages, typescript};
+use crate::{commonjs, packages, typescript};
 
 /// Modules that ship inside nerv, by name.
-const BUILTINS: [(&str, &str); 11] = [
+const BUILTINS: [(&str, &str); 13] = [
     ("nerv:fs", include_str!("js/fs.js")),
     ("nerv:hash", include_str!("js/hash.js")),
     ("nerv:test", include_str!("js/test.js")),
@@ -24,6 +24,11 @@ const BUILTINS: [(&str, &str); 11] = [
     ("nerv:internal/web", include_str!("js/web.js")),
     ("nerv:internal/streams", include_str!("js/streams.js")),
     ("nerv:internal/abortable", include_str!("js/abortable.js")),
+    ("nerv:internal/commonjs", include_str!("js/commonjs.js")),
+    (
+        "nerv:internal/node-process",
+        include_str!("js/node-process.js"),
+    ),
     (PRELUDE, include_str!("js/prelude.js")),
 ];
 
@@ -43,6 +48,8 @@ pub struct FileModules {
     maps: RefCell<HashMap<String, SourceMap<'static>>>,
     // Lets scripts import the internal modules too; nerv's own tests need it.
     expose_internals: bool,
+    // CommonJS files, loaded as an ES module that imports the CommonJS loader.
+    commonjs: RefCell<HashSet<String>>,
 }
 
 impl FileModules {
@@ -62,7 +69,9 @@ impl FileModules {
 impl Modules for FileModules {
     fn resolve(&self, base: &str, specifier: &str) -> Result<String, String> {
         if specifier.starts_with(INTERNAL) {
-            if !base.starts_with("nerv:") && !self.expose_internals {
+            let wrapper = specifier == commonjs::LOADER && self.commonjs.borrow().contains(base);
+
+            if !base.starts_with("nerv:") && !wrapper && !self.expose_internals {
                 return Err(format!(
                     "'{specifier}' is internal to nerv; use the public nerv:* modules"
                 ));
@@ -86,7 +95,7 @@ impl Modules for FileModules {
         let dir = Path::new(base).parent().unwrap_or(Path::new("/"));
 
         if !is_path(specifier) {
-            return packages::resolve(dir, specifier)
+            return packages::resolve(dir, specifier, packages::Mode::Import)
                 .map(|path| path.to_string_lossy().into_owned());
         }
 
@@ -106,7 +115,22 @@ impl Modules for FileModules {
         let source =
             std::fs::read_to_string(path).map_err(|err| format!("cannot read {name}: {err}"))?;
 
+        if path
+            .extension()
+            .is_some_and(|extension| extension == "json")
+        {
+            let quoted = serde_json::Value::from(source).to_string();
+
+            return Ok(format!("export default JSON.parse({quoted});\n"));
+        }
+
         if !typescript::is_typescript(path) {
+            if let Some(wrapper) = commonjs::wrapper(path, &source) {
+                self.commonjs.borrow_mut().insert(name.to_string());
+
+                return Ok(wrapper);
+            }
+
             return Ok(source);
         }
 

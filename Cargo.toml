@@ -12,7 +12,7 @@ nerv-engine = { path = "crates/nerv-engine" }
 nerv-runtime = { path = "crates/nerv-runtime" }
 engine-quickjs = { path = "crates/engine-quickjs" }
 rquickjs = { version = "0.15", features = ["loader"] }
-oxc = { version = "0.160", features = ["transformer", "codegen", "semantic"] }
+oxc = { version = "0.160", features = ["transformer", "codegen", "semantic", "ast_visit"] }
 oxc_sourcemap = "10"
 sha2 = "0.10"
 serde_json = { version = "1", features = ["preserve_order"] }

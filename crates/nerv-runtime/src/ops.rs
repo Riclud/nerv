@@ -189,6 +189,7 @@ impl SyncOps for Host {
             "process.scriptPath" => Ok(path_value(&self.script_path)),
             "process.env" => Ok(environment()),
             "process.cwd" => cwd(),
+            "process.platform" => Ok(platform()),
             "time.now" => Ok(Value::Number(self.started.elapsed().as_secs_f64() * 1000.0)),
             "time.origin" => Ok(Value::Number(self.time_origin)),
             "hash.sha256" => Ok(Value::String(sha256(&args.text_or_bytes(0)?))),
@@ -199,9 +200,34 @@ impl SyncOps for Host {
             }
             "test.end" => self.test_end(&args.string(0)?).map(|()| Value::Undefined),
             "process.exit" => self.exit(args.exit_code(0)?),
+            "module.require" => require(&args.string(0)?, &args.string(1)?),
+            "module.read" => read_module(&args.string(0)?),
             _ => Err(no_such_op(name)),
         }
     }
+}
+
+/// Where `require(specifier)` in the file `from` leads, and what is there. It answers at
+/// once, because `require` cannot wait.
+fn require(from: &str, specifier: &str) -> Result<Value, OpError> {
+    let (path, kind) = crate::commonjs::resolve(Path::new(from), specifier).map_err(|message| {
+        OpError::new(
+            "MODULE_NOT_FOUND",
+            format!("cannot require '{specifier}' from {from}: {message}"),
+        )
+    })?;
+
+    Ok(Value::Object(vec![
+        ("path".into(), path_value(&path)),
+        ("kind".into(), Value::String(kind.name().to_string())),
+    ]))
+}
+
+/// The code of a required file. It is read on the JS thread, as `require` must be.
+fn read_module(path: &str) -> Result<Value, OpError> {
+    let code = std::fs::read_to_string(path).map_err(|error| io_error(error, "read", path))?;
+
+    Ok(Value::String(code))
 }
 
 fn strings(items: &[String]) -> Value {
@@ -229,6 +255,28 @@ fn environment() -> Value {
             .map(|(key, value)| (key, Value::String(value)))
             .collect(),
     )
+}
+
+/// The system, the processor and the process id, named as Node names them.
+fn platform() -> Value {
+    let os = match std::env::consts::OS {
+        "macos" => "darwin",
+        "windows" => "win32",
+        other => other,
+    };
+
+    let arch = match std::env::consts::ARCH {
+        "x86_64" => "x64",
+        "aarch64" => "arm64",
+        "x86" => "ia32",
+        other => other,
+    };
+
+    Value::Object(vec![
+        ("platform".into(), Value::String(os.to_string())),
+        ("arch".into(), Value::String(arch.to_string())),
+        ("pid".into(), Value::Number(f64::from(std::process::id()))),
+    ])
 }
 
 fn cwd() -> Result<Value, OpError> {

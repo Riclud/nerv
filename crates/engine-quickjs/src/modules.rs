@@ -30,6 +30,7 @@ impl Resolver for HostResolver {
             crate::console::INSPECT_MODULE,
             crate::control::MODULE,
             crate::timers::MODULE,
+            crate::script::MODULE,
         ];
 
         // The runtime still decides who may import them.
@@ -79,6 +80,10 @@ impl Loader for HostLoader {
 
         if name == crate::timers::MODULE {
             return Module::declare_def::<crate::timers::TimersModule, _>(ctx.clone(), name);
+        }
+
+        if name == crate::script::MODULE {
+            return Module::declare_def::<crate::script::ScriptModule, _>(ctx.clone(), name);
         }
 
         let code = self
