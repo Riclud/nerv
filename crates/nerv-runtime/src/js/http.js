@@ -89,8 +89,17 @@ export class Server {
   async #run(handler, onError) {
     await this.#serving
 
-    for (;;) {
-      const arrived = await op("http.next", this.#id)
+    while (!this.#stopped) {
+      let arrived
+
+      try {
+        arrived = await op("http.next", this.#id)
+      } catch (error) {
+        // stop() closed the listener between two batches; that is the end, not a failure.
+        if (this.#stopped && error?.code === "EBADF") return
+
+        throw error
+      }
 
       if (arrived.length === 0) return
 
