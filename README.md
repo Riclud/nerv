@@ -16,6 +16,31 @@ target/release/nerv run script.ts [args...]
 A script is an ES module, JavaScript or TypeScript. Relative imports work, top-level `await`
 works, and timers and `console` are there.
 
+### Packages
+
+`import x from "pkg"` finds `node_modules/pkg` next to the importing file or above it, and
+the file through its `package.json` as Node does: `exports` with subpaths, `*` patterns and
+the conditions `nerv`, `import` and `default` (not `node`, whose code wants Node's own
+modules), else `module`, `main` or `index.js`. As in Bun, a path without an extension is
+tried with `.ts`, `.tsx`, `.js`, `.mjs` and `.mts`, and a directory by its `index` file.
+A `.json` file imports as its parsed value.
+
+CommonJS packages work: a file in `node_modules` without `import` or `export` (and not in
+a `"type": "module"` package), or any `.cjs` file, runs through `require`. Importing one
+gives `module.exports` as the default and the names found in its code (`exports.x =`,
+`module.exports = { x }`, `Object.defineProperty(exports, "x", ...)`, re-exported requires)
+as named exports. `require` of an ES module fails with `ERR_REQUIRE_ESM`.
+
+Node's own modules (`fs`, `path`, `util`, ...) are not here: `node:*` imports are refused,
+and `require` of one fails with `MODULE_NOT_FOUND`. A global `process` is there for
+packages that read it: `env`, `argv`, `platform`, `arch`, `pid`, `cwd()`, `exit()`,
+`nextTick()` and `hrtime()`; scripts should import `nerv:process`.
+
+What was tried: `css-select`, `node-html-parser`, `source-map`, `drizzle-orm` and `react`
+work; `react-dom/server` and `typescript` stop at `util` and `fs`.
+
+`nerv:internal/*` modules are nerv's own and cannot be imported.
+
 ### `nerv:fs`
 
 Every function returns a promise; IO never blocks JS. Failures are `Error`s with a Node

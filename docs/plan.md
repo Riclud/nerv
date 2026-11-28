@@ -37,7 +37,16 @@ needs abstracting shows up once there is a second engine, not before.
    JS without being copied. Done for the way into JS (files, bodies, `ReadableStream`);
    bytes going out are still copied once, since the JS buffer can change while a Tokio
    thread writes it.
-9. **Packages.** Bare imports from `node_modules` and `package.json`.
+9. **Packages.** Bare imports from `node_modules` and `package.json`. Done, with
+   CommonJS: `require`, export names read from the code, and a global `process`.
+10. **Node's modules, the common part.** `path`, `util` (`format`, `inspect`,
+    `promisify`, `TextEncoder`), `events`, `buffer`, `os`, and `fs` over `nerv:fs`: what
+    `react-dom/server` and `typescript` stop at. Each one only as far as real packages
+    need it.
+11. **Writing out.** `process.stdout.write` and `stderr` without a newline, and
+    `WritableStream` for files.
+12. **Serving.** An HTTP server on Tokio with `Request` and `Response`, the first piece
+    of ARK's server.
 
 From the first day:
 
