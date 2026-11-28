@@ -1,0 +1,5 @@
+[package]
+name = "nerv-engine"
+description = "The thin trait every JavaScript engine behind nerv implements"
+version.workspace = true
+edition.workspace = true

@@ -1,0 +1,8 @@
+[package]
+name = "nerv-runtime"
+description = "nerv's runtime: the event loop, ops and the nerv:* modules"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+nerv-engine.workspace = true

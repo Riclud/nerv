@@ -1,0 +1,8 @@
+[package]
+name = "engine-quickjs"
+description = "nerv's engine trait on QuickJS-ng through rquickjs"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+nerv-engine.workspace = true
