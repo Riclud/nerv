@@ -246,6 +246,33 @@ flight finish; a `signal` stops the server too. HTTP/1.1 only, served by hyper.
 With 64 clients on one machine it answers about 24k requests a second, against 23k to 32k
 for Node and 50k for Bun.
 
+### `nerv:sqlite`
+
+The shape of `bun:sqlite` (which is the same module here, for code written for Bun):
+
+```ts
+import { Database } from "nerv:sqlite"
+
+const db = new Database("app.db") // or ":memory:"; { readonly, create }
+db.run("CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY, text TEXT)")
+
+const add = db.query("INSERT INTO notes (text) VALUES ($text)")
+const addAll = db.transaction((texts) => texts.forEach((text) => add.run({ $text: text })))
+
+addAll(["one", "two"])
+console.log(db.query("SELECT * FROM notes WHERE id > ?").all(0)) // [{ id: 1, text: 'one' }, ...]
+```
+
+`query` keeps one statement per SQL; `prepare` makes a new one. Statements have `all`,
+`get` (or `null`), `values`, `run` (`{ changes, lastInsertRowid }`) and `iterate`; blobs
+are `Uint8Array`s, booleans are stored as 0 and 1. A transaction commits when its
+function returns and rolls back when it throws, with savepoints when nested. Errors are
+`SQLiteError`s with SQLite's code (`SQLITE_CONSTRAINT`, ...).
+
+Queries answer at once on the JS thread, as in Bun: a trip to another thread costs more
+than a query. Against `bun:sqlite`: 100k inserts in 201 ms (Bun 65), 100k gets in 318 ms
+(74), a million rows read in 747 ms (341).
+
 ### `fetch`
 
 A global, with `Headers` and `Response`.
