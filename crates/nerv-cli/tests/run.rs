@@ -1225,3 +1225,26 @@ fn tests_are_found_in_the_current_directory_by_name() {
     assert_eq!(nothing.status.code(), Some(1));
     assert_eq!(text(&nothing.stderr), "no test files found\n");
 }
+
+#[test]
+fn a_closed_pipe_does_not_crash_the_runner() {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_nerv"))
+        .args(["test", "tests/nerv"])
+        .current_dir(workspace_root())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("nerv starts");
+
+    // Like `| head -1`: read one line, then close the pipe while the runner still writes.
+    let mut stdout = child.stdout.take().expect("stdout is piped");
+    let mut first = [0; 1];
+
+    stdout.read_exact(&mut first).expect("the runner prints");
+    drop(stdout);
+
+    let output = child.wait_with_output().expect("nerv ends");
+
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert!(!text(&output.stderr).contains("panicked"));
+}

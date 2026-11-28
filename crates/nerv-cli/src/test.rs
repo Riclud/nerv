@@ -1,12 +1,20 @@
 //! `nerv test`: finds the test files and runs each one in a fresh engine and event loop, so
 //! a test file cannot see what another one did.
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::rc::Rc;
 use std::time::Instant;
 
 use nerv_runtime::{Host, TestProgress};
+
+/// `println!` that takes a closed pipe (`nerv test | head`) as fine, like the script output.
+macro_rules! say {
+    ($($arg:tt)*) => {{
+        let _ = writeln!(std::io::stdout().lock(), $($arg)*);
+    }};
+}
 
 const SKIPPED_DIRS: [&str; 3] = ["node_modules", "target", ".git"];
 
@@ -36,7 +44,7 @@ pub fn run(paths: &[String]) -> ExitCode {
     let mut total = TestProgress::default();
 
     for file in &files {
-        println!("{}", display(file));
+        say!("{}", display(file));
 
         let progress = run_file(file);
 
@@ -45,7 +53,7 @@ pub fn run(paths: &[String]) -> ExitCode {
         total.skipped += progress.skipped;
     }
 
-    println!(
+    say!(
         "\n{} passed, {} failed, {} skipped ({} ms)",
         total.passed,
         total.failed,
@@ -122,7 +130,7 @@ fn run_file(file: &Path) -> TestProgress {
     };
 
     if let Some(name) = host.fail_running_test() {
-        println!("  ✗ {name}");
+        say!("  ✗ {name}");
         print_indented(&error);
 
         return host.test_progress();
@@ -131,14 +139,14 @@ fn run_file(file: &Path) -> TestProgress {
     let mut progress = host.test_progress();
 
     progress.failed += 1;
-    println!("  ✗ the file failed to run");
+    say!("  ✗ the file failed to run");
     print_indented(&error);
 
     progress
 }
 
 fn failed_to_run(error: &dyn std::fmt::Display) -> TestProgress {
-    println!("  ✗ the file failed to run");
+    say!("  ✗ the file failed to run");
     print_indented(error);
 
     TestProgress {
@@ -154,6 +162,6 @@ fn print_indented(error: &dyn std::fmt::Display) {
         .lines()
         .filter(|line| !line.contains("(nerv:"))
     {
-        println!("    {line}");
+        say!("    {line}");
     }
 }
