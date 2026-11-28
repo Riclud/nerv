@@ -921,6 +921,16 @@ fn terminate_stops_a_worker_in_a_loop_that_never_yields() {
 }
 
 #[test]
+fn assert_module_tty_process_and_v8_print_what_node_prints() {
+    let output = run("node-more.js");
+    let expected =
+        std::fs::read_to_string(script("node-more.expected")).expect("the expected output");
+
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert_eq!(text(&output.stdout), expected);
+}
+
+#[test]
 fn an_unref_timer_fires_but_does_not_keep_the_program_alive() {
     let output = run_with_internals("timer-unref.js");
 

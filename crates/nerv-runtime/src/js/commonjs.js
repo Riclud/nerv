@@ -12,7 +12,8 @@ const cache = new Map()
 
 const dirname = (path) => path.slice(0, path.lastIndexOf("/")) || "/"
 
-const requireFrom = (from) => {
+/** A `require` that resolves from the file at `from`, as Node's `createRequire` makes. */
+export const requireFrom = (from) => {
   const require = (specifier) => {
     const { path, kind } = opSync("module.require", from, String(specifier))
 

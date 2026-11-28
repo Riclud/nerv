@@ -1,0 +1,17 @@
+"no error"
+["AssertionError","ERR_ASSERTION",true,"zero is falsy"]
+["AssertionError","ERR_ASSERTION",true,"Expected values to be strictly equal:"]
+"no error"
+"no error"
+["AssertionError","ERR_ASSERTION",true,"not the same"]
+"no error"
+"no error"
+"no error"
+"no error"
+["AssertionError","ERR_ASSERTION",true,"Missing expected exception."]
+"no error"
+true
+"rejected as expected"
+["function",true,true,false,true]
+"a/b"
+[true,true,"boolean",0]
