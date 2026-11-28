@@ -247,6 +247,125 @@ export const realpathSync = (path) => opSync("fs.realPath", toPath(path))
 
 realpathSync.native = realpathSync
 
+export const symlinkSync = (target, path, _type = undefined) => opSync("fs.symlink", toPath(target), toPath(path))
+
+export const readlinkSync = (path) => opSync("fs.readLink", toPath(path))
+
+const fail = (code, message) => Object.assign(new Error(`${code}: ${message}`), { code })
+
+// Node's recursive copy, in the same single calls as the other Sync functions.
+export const cpSync = (source, destination, options = {}) => {
+  const from = resolve(toPath(source))
+  const to = resolve(toPath(destination))
+  const { recursive = false, force = true, errorOnExist = false, filter, dereference = false, verbatimSymlinks = false } = options
+
+  const copy = (src, dst) => {
+    if (filter && !filter(src, dst)) return
+
+    const info = dereference ? statSync(src) : lstatSync(src)
+
+    if (info.isDirectory()) {
+      if (!recursive) throw fail("ERR_FS_EISDIR", `Recursive option is not enabled, cannot copy a directory: ${src}`)
+
+      mkdirSync(dst, { recursive: true })
+
+      for (const name of readdirSync(src)) copy(`${src}/${name}`, `${dst}/${name}`)
+
+      return
+    }
+
+    if (lstatSync(dst, { throwIfNoEntry: false })) {
+      if (errorOnExist && !force) throw fail("ERR_FS_CP_EEXIST", `Target already exists: ${dst}`)
+
+      if (!force) return
+
+      unlinkSync(dst)
+    }
+
+    if (info.isSymbolicLink()) {
+      const target = readlinkSync(src)
+
+      symlinkSync(verbatimSymlinks ? target : resolve(dirname(src), target), dst)
+
+      return
+    }
+
+    copyFileSync(src, dst)
+  }
+
+  if (!lstatSync(from, { throwIfNoEntry: false })) {
+    throw Object.assign(new Error(`ENOENT: no such file or directory, lstat '${from}'`), { code: "ENOENT" })
+  }
+
+  if (from === to) throw fail("ERR_FS_CP_EINVAL", `src and dest cannot be the same ${to}`)
+
+  if (to.startsWith(`${from}/`)) {
+    throw fail("ERR_FS_CP_EINVAL", `Cannot copy ${from} to a subdirectory of self ${to}`)
+  }
+
+  copy(from, to)
+}
+
+// A pattern's segments against names: `*` and `?` inside a segment, `**` for any depth.
+const segmentMatcher = (segment) => {
+  const source = segment.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, "[^/]*").replace(/\?/g, "[^/]")
+
+  return new RegExp(`^${source}$`)
+}
+
+export const globSync = (pattern, options = {}) => {
+  const base = resolve(options.cwd === undefined ? "." : toPath(options.cwd))
+  const found = new Set()
+
+  const walk = (dir, segments, shown, prefix) => {
+    if (segments.length === 0) {
+      found.add(prefix + shown)
+
+      return
+    }
+
+    const [head, ...rest] = segments
+    const join = (name) => (shown === "" ? name : `${shown}/${name}`)
+
+    let names
+
+    try {
+      names = readdirSync(dir || "/", { withFileTypes: true })
+    } catch {
+      // Not a directory or not readable: nothing there to match.
+      return
+    }
+
+    if (head === "**") {
+      walk(dir, rest, shown, prefix)
+
+      for (const entry of names) {
+        if (entry.isDirectory()) walk(`${dir}/${entry.name}`, segments, join(entry.name), prefix)
+      }
+
+      return
+    }
+
+    const matcher = segmentMatcher(head)
+
+    for (const entry of names) {
+      if (!matcher.test(entry.name) || (entry.name.startsWith(".") && !head.startsWith("."))) continue
+
+      walk(`${dir}/${entry.name}`, rest, join(entry.name), prefix)
+    }
+  }
+
+  for (const one of [pattern].flat()) {
+    const absolute = one.startsWith("/")
+    const segments = one.split("/").filter((segment) => segment !== "" && segment !== ".")
+
+    if (absolute) walk("", segments, "", "/")
+    else walk(base, segments, "", "")
+  }
+
+  return [...found]
+}
+
 const milliseconds = (time) => (time instanceof Date ? time.getTime() : Number(time) * 1000)
 
 export const utimesSync = (path, atime, mtime) => {
@@ -332,6 +451,9 @@ export const promises = {
   rmdir: (path, options = undefined) => files.remove(toPath(path), { recursive: Boolean(options?.recursive) }),
   rename: (from, to) => files.rename(toPath(from), toPath(to)),
   copyFile: (from, to) => files.copyFile(toPath(from), toPath(to)),
+  symlink: (target, path) => files.symlink(toPath(target), toPath(path)),
+  readlink: (path) => files.readLink(toPath(path)),
+  cp: async (source, destination, options = undefined) => cpSync(source, destination, options),
   realpath: (path) => files.realPath(toPath(path)),
   utimes: (path, atime, mtime) => files.setTimes(toPath(path), milliseconds(atime), milliseconds(mtime)),
   access: async (path) => {
@@ -380,6 +502,9 @@ export const rmdir = callback(promises.rmdir)
 export const rename = callback(promises.rename)
 export const copyFile = callback(promises.copyFile)
 export const realpath = callback(promises.realpath)
+export const symlink = callback(promises.symlink)
+export const readlink = callback(promises.readlink)
+export const cp = callback(promises.cp)
 export const utimes = callback(promises.utimes)
 export const access = callback(promises.access)
 export const mkdtemp = callback(promises.mkdtemp)
@@ -602,6 +727,10 @@ export default {
   rmdirSync,
   renameSync,
   copyFileSync,
+  symlinkSync,
+  readlinkSync,
+  cpSync,
+  globSync,
   realpathSync,
   utimesSync,
   accessSync,
@@ -620,6 +749,9 @@ export default {
   rmdir,
   rename,
   copyFile,
+  symlink,
+  readlink,
+  cp,
   realpath,
   utimes,
   access,

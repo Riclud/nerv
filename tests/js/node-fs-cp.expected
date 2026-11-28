@@ -1,0 +1,17 @@
+dir without recursive ERR_FS_EISDIR
+missing ENOENT
+into itself ERR_FS_CP_EINVAL
+c
+a.txt
+true
+true
+false
+old
+exists ERR_FS_CP_EEXIST
+a
+b
+b.txt
+[ 'src/a.txt' ]
+[ 'src/sub/deep/c.md' ]
+[ 'out/a.txt', 'src/sub/b.txt' ]
+[ 'src/sub' ]

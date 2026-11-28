@@ -50,6 +50,11 @@ pub fn call(name: &str, args: &mut Args) -> Option<Result<FileCall, OpError>> {
             .path(0)
             .and_then(|from| Ok((from, args.path(1)?)))
             .map(|(from, to)| boxed(move || copy_file(&from, &to))),
+        "fs.symlink" => args
+            .path(0)
+            .and_then(|target| Ok((target, args.path(1)?)))
+            .map(|(target, link)| boxed(move || symlink(&target, &link))),
+        "fs.readLink" => args.path(0).map(|path| boxed(move || read_link(&path))),
         "fs.exists" => args.path(0).map(|path| boxed(move || Ok(exists(&path)))),
         "fs.setTimes" => args
             .path(0)
@@ -230,6 +235,25 @@ fn copy_file(from: &Path, to: &Path) -> Result<Value, OpError> {
     })?;
 
     Ok(Value::Undefined)
+}
+
+fn symlink(target: &Path, link: &Path) -> Result<Value, OpError> {
+    std::os::unix::fs::symlink(target, link).map_err(|error| {
+        io_error(
+            error,
+            "link",
+            format!("{} to {}", target.display(), link.display()),
+        )
+    })?;
+
+    Ok(Value::Undefined)
+}
+
+fn read_link(path: &Path) -> Result<Value, OpError> {
+    let target = std::fs::read_link(path)
+        .map_err(|error| io_error(error, "read the link", path.display()))?;
+
+    Ok(Value::String(target.to_string_lossy().into_owned()))
 }
 
 fn exists(path: &Path) -> Value {

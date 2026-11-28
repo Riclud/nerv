@@ -31,6 +31,10 @@ export const rename = (from, to) => op("fs.rename", pathOf(from), pathOf(to))
 
 export const copyFile = (from, to) => op("fs.copyFile", pathOf(from), pathOf(to))
 
+export const symlink = (target, path) => op("fs.symlink", pathOf(target), pathOf(path))
+
+export const readLink = (path) => op("fs.readLink", pathOf(path))
+
 export const exists = (path) => op("fs.exists", pathOf(path))
 
 export const setTimes = (path, atimeMs, mtimeMs) => {
