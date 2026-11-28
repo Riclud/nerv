@@ -34,7 +34,12 @@ pub fn start(
 
     let future: OpFuture = match name {
         "fs.open" => Box::pin(open(resources, args.string(0)?, open_options(&mut args)?)),
-        "res.read" => Box::pin(read(resources, args.id(0)?, args.size(1)?)),
+        "res.read" => Box::pin(read(
+            resources,
+            args.id(0)?,
+            args.size(1)?,
+            args.position(2)?,
+        )),
         "res.readAll" => Box::pin(read_all(resources, args.id(0)?)),
         "res.write" => Box::pin(write(resources, args.id(0)?, args.text_or_bytes(1)?)),
         "res.close" => Box::pin(close(resources, args.id(0)?)),
@@ -665,9 +670,20 @@ impl<'a> Args<'a> {
     }
 
     /// A count of things: a whole number of zero or more.
-    fn count(&mut self, index: usize) -> Result<usize, OpError> {
+    pub(crate) fn count(&mut self, index: usize) -> Result<usize, OpError> {
         match self.take(index) {
             Value::Number(number) if number.fract() == 0.0 && number >= 0.0 => Ok(number as usize),
+            _ => Err(self.wrong(index, "a whole number of zero or more")),
+        }
+    }
+
+    /// Where in a file to read: a whole number of zero or more, or nothing.
+    pub(crate) fn position(&mut self, index: usize) -> Result<Option<u64>, OpError> {
+        match self.take(index) {
+            Value::Undefined | Value::Null => Ok(None),
+            Value::Number(number) if number.fract() == 0.0 && number >= 0.0 => {
+                Ok(Some(number as u64))
+            }
             _ => Err(self.wrong(index, "a whole number of zero or more")),
         }
     }
@@ -767,7 +783,7 @@ impl Drop for StopFlag {
 
 const CHUNK: usize = 1024 * 1024;
 
-const MAX_READ: f64 = 64.0 * 1024.0 * 1024.0;
+pub(crate) const MAX_READ: f64 = 64.0 * 1024.0 * 1024.0;
 
 fn hash_reader(reader: &mut impl Read, stopped: &AtomicBool) -> Result<String, std::io::Error> {
     let mut hasher = Sha256::new();
@@ -849,8 +865,13 @@ async fn open(
 }
 
 /// The next piece as bytes, or `null` at the end.
-async fn read(resources: Arc<Resources>, id: u64, size: usize) -> Result<Value, OpError> {
-    let piece = resources.read(id, size).await?;
+async fn read(
+    resources: Arc<Resources>,
+    id: u64,
+    size: usize,
+    position: Option<u64>,
+) -> Result<Value, OpError> {
+    let piece = resources.read(id, size, position).await?;
 
     Ok(piece.map_or(Value::Null, Value::Bytes))
 }

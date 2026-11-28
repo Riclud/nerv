@@ -717,6 +717,20 @@ fn node_fs_prints_what_node_prints() {
 }
 
 #[test]
+fn a_file_handle_reads_from_a_position() {
+    let output = run_in_temp_dir("fs-ranges.js", |_| {});
+
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert_eq!(
+        text(&output.stdout),
+        r#"["012","789",null,null,null]
+["2345678"]
+4567 2 0
+"#
+    );
+}
+
+#[test]
 fn fs_watch_reports_what_changes_and_ends_with_close() {
     let output = run_in_temp_dir("fs-watch.js", |_| {});
     let expected =

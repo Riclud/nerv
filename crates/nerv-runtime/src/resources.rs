@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use nerv_engine::OpError;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 
 pub enum Resource {
     File(tokio::fs::File),
@@ -326,10 +326,27 @@ impl Resources {
     }
 
     /// Up to `size` bytes, or `None` at the end. A body gives the next piece that came over
-    /// the network, whatever its size.
-    pub async fn read(&self, id: u64, size: usize) -> Result<Option<Vec<u8>>, OpError> {
+    /// the network, whatever its size. A file reads from `position` when it is given, and
+    /// goes on from there.
+    pub async fn read(
+        &self,
+        id: u64,
+        size: usize,
+        position: Option<u64>,
+    ) -> Result<Option<Vec<u8>>, OpError> {
         let slot = self.get(id)?;
         let mut resource = slot.lock().await;
+
+        if let (Some(position), Resource::File(file)) = (position, &mut *resource) {
+            file.seek(std::io::SeekFrom::Start(position))
+                .await
+                .map_err(|error| crate::ops::io_error(error, "seek", "the file"))?;
+        } else if position.is_some() {
+            return Err(OpError::new(
+                "ESPIPE",
+                "ESPIPE: only a file reads from a position",
+            ));
+        }
 
         match &mut *resource {
             Resource::File(file) => read_some(file, size, "the file").await,

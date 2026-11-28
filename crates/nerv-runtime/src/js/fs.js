@@ -3,9 +3,42 @@ import { op } from "nerv:internal/ops"
 // A path is text, or the bytes of a name that is not UTF-8, which go to the system as they are.
 const pathOf = (path) => (path instanceof Uint8Array ? path : String(path))
 
+// The most one read asks of the system at a time, which is also the most it accepts.
+const RANGE_CHUNK = 16 * 1024 * 1024
+
 export const readText = (path) => op("fs.readText", pathOf(path))
 
 export const readBytes = (path) => op("fs.readBytes", pathOf(path))
+
+/** Up to `size` bytes of a file from byte `position`; fewer at its end. */
+export const readAt = (path, position, size) => op("fs.readAt", pathOf(path), position, size)
+
+/** The bytes of a file from `start` up to `end` (exclusive, as far as there are any). */
+export const readRange = async (path, start, end) => {
+  const pieces = []
+
+  for (let position = start; position < end; ) {
+    const piece = await readAt(path, position, Math.min(end - position, RANGE_CHUNK))
+
+    if (piece.length === 0) break
+
+    pieces.push(piece)
+    position += piece.length
+  }
+
+  if (pieces.length === 1) return pieces[0]
+
+  const bytes = new Uint8Array(pieces.reduce((sum, piece) => sum + piece.length, 0))
+
+  let offset = 0
+
+  for (const piece of pieces) {
+    bytes.set(piece, offset)
+    offset += piece.length
+  }
+
+  return bytes
+}
 
 export const writeText = (path, text) => op("fs.writeText", pathOf(path), text)
 
@@ -65,9 +98,12 @@ export class FileHandle {
     unclosed.register(this, id, this)
   }
 
-  /** Up to `size` bytes from where the last read stopped, or null at the end. */
-  read(size = CHUNK) {
-    return op("res.read", this.#id, size)
+  /**
+   * Up to `size` bytes from where the last read stopped, or null at the end. With a
+   * `position` (a byte offset) it reads from there, and the next read goes on after it.
+   */
+  read(size = CHUNK, position = undefined) {
+    return op("res.read", this.#id, size, position)
   }
 
   /** The rest of the file in one piece. */
@@ -144,18 +180,27 @@ export const open = async (path, options = {}) => {
 /** Opens a file for writing, made empty or new. */
 export const create = (path) => open(path, { read: false, write: true, create: true, truncate: true })
 
-/** A file as a stream of Uint8Arrays, opened on the first read. */
-export const readStream = (path) => {
+/**
+ * A file as a stream of Uint8Arrays, opened on the first read. `start` and `end` (exclusive,
+ * both in bytes) read only that part, from the disk a piece at a time.
+ */
+export const readStream = (path, range = {}) => {
+  const start = range?.start ?? 0
+  const end = range?.end ?? Infinity
+
   let file = null
+  let position = start
 
   return new ReadableStream(
     {
       async pull(controller) {
         file ??= await open(path)
 
-        const piece = await file.read()
+        const size = Math.min(CHUNK, end - position)
+        const piece = size > 0 ? await file.read(size, position) : null
 
         if (piece !== null) {
+          position += piece.length
           controller.enqueue(piece)
 
           return

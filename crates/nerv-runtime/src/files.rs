@@ -9,7 +9,7 @@ use std::time::{Duration, SystemTime};
 
 use nerv_engine::{OpError, Value};
 
-use crate::ops::{Args, io_error, millis};
+use crate::ops::{Args, MAX_READ, io_error, millis};
 
 /// A file call with its arguments taken, ready to run where the caller wants.
 pub type FileCall = Box<dyn FnOnce() -> Result<Value, OpError> + Send>;
@@ -19,6 +19,16 @@ pub fn call(name: &str, args: &mut Args) -> Option<Result<FileCall, OpError>> {
     let call: Result<FileCall, OpError> = match name {
         "fs.readText" => args.path(0).map(|path| boxed(move || read_text(&path))),
         "fs.readBytes" => args.path(0).map(|path| boxed(move || read_bytes(&path))),
+        "fs.readAt" => args
+            .path(0)
+            .and_then(|path| {
+                Ok((
+                    path,
+                    args.position(1)?.unwrap_or(0),
+                    args.count(2)?.min(MAX_READ as usize),
+                ))
+            })
+            .map(|(path, at, size)| boxed(move || read_at(&path, at, size))),
         "fs.writeText" => args
             .path(0)
             .and_then(|path| Ok((path, args.string(1)?)))
@@ -84,6 +94,33 @@ fn read_text(path: &Path) -> Result<Value, OpError> {
 
 fn read_bytes(path: &Path) -> Result<Value, OpError> {
     let bytes = std::fs::read(path).map_err(|error| io_error(error, "read", path.display()))?;
+
+    Ok(Value::Bytes(bytes))
+}
+
+/// Up to `size` bytes from `at`, fewer at the end of the file. The file is opened for this
+/// read alone, so nothing is shared between reads.
+fn read_at(path: &Path, at: u64, size: usize) -> Result<Value, OpError> {
+    use std::os::unix::fs::FileExt;
+
+    let fail = |error| io_error(error, "read", path.display());
+    let file = std::fs::File::open(path).map_err(fail)?;
+    let mut bytes = vec![0; size];
+    let mut filled = 0;
+
+    while filled < size {
+        let read = file
+            .read_at(&mut bytes[filled..], at + filled as u64)
+            .map_err(fail)?;
+
+        if read == 0 {
+            break;
+        }
+
+        filled += read;
+    }
+
+    bytes.truncate(filled);
 
     Ok(Value::Bytes(bytes))
 }
