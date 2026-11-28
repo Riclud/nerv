@@ -28,6 +28,7 @@ pub struct Arrival {
     reply: oneshot::Sender<hyper::Response<ReplyBody>>,
     peer: SocketAddr,
     max_body: u64,
+    gone: oneshot::Receiver<()>,
 }
 
 // How many requests wait for JS before connections are made to wait too.
@@ -145,21 +146,48 @@ async fn answer(
     }
 
     let (reply, replied) = oneshot::channel();
+    let (gone, gone_seen) = oneshot::channel();
     let arrival = Arrival {
         request,
         reply,
         peer,
         max_body,
+        gone: gone_seen,
     };
+
+    // Dropped with this future when hyper gives up on the request because the client went
+    // away; that wakes `request.signal`. A reply that came first disarms it.
+    let mut watch = Gone(Some(gone));
 
     if queue.send(arrival).await.is_err() {
         return plain(503, "the server is closing");
     }
 
     // JS dropped the request without a reply: the handler failed in a way nobody caught.
-    replied
+    let response = replied
         .await
-        .unwrap_or_else(|_| plain(500, "the server gave no reply"))
+        .unwrap_or_else(|_| plain(500, "the server gave no reply"));
+
+    watch.0 = None;
+
+    response
+}
+
+/// Tells JS the client went away when it is dropped still armed.
+struct Gone(Option<oneshot::Sender<()>>);
+
+impl Drop for Gone {
+    fn drop(&mut self) {
+        if let Some(gone) = self.0.take() {
+            let _ = gone.send(());
+        }
+    }
+}
+
+/// Resolves when the client of a request went away before its reply; with `false` when the
+/// reply went first.
+pub async fn gone(resources: Arc<Resources>, id: u64) -> Result<Value, OpError> {
+    Ok(Value::Bool(resources.wait_gone(id).await?))
 }
 
 fn plain(status: u16, text: &'static str) -> hyper::Response<ReplyBody> {
@@ -221,6 +249,7 @@ fn request_value(resources: &Resources, arrival: Arrival) -> Value {
     };
 
     let reply = resources.add(Resource::Reply(Some(arrival.reply)));
+    let gone = resources.add(Resource::Gone(arrival.gone));
 
     Value::Object(vec![
         ("method".into(), Value::String(parts.method.to_string())),
@@ -228,6 +257,7 @@ fn request_value(resources: &Resources, arrival: Arrival) -> Value {
         ("headers".into(), Value::Array(headers)),
         ("body".into(), body),
         ("reply".into(), Value::Number(reply as f64)),
+        ("gone".into(), Value::Number(gone as f64)),
         (
             "address".into(),
             Value::String(arrival.peer.ip().to_string()),
@@ -281,7 +311,10 @@ pub async fn reply(
     status: f64,
     headers: Vec<(String, String)>,
     body: Vec<u8>,
+    gone: u64,
 ) -> Result<Value, OpError> {
+    resources.close(gone);
+
     let response = head(status, headers)?
         .body(Full::new(Bytes::from(body)).boxed())
         .map_err(|error| OpError::new("EINVAL", format!("EINVAL: {error}")))?;
@@ -297,7 +330,10 @@ pub async fn reply_stream(
     id: u64,
     status: f64,
     headers: Vec<(String, String)>,
+    gone: u64,
 ) -> Result<Value, OpError> {
+    resources.close(gone);
+
     let (sender, body) = Channel::<Bytes, Infallible>::new(8);
     let response = head(status, headers)?
         .body(body.boxed())

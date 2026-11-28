@@ -1,4 +1,4 @@
-import { op, opSync } from "nerv:internal/ops"
+import { cancellableOp, op, opSync } from "nerv:internal/ops"
 import { bodySource, requestFrom } from "nerv:internal/fetch"
 
 // An HTTP server in the shape of Bun's and Deno's: `fetch(request)` gets a standard
@@ -12,23 +12,25 @@ const failure = (error) => {
 }
 
 // A body that is all there already goes in one op; a stream goes a piece at a time.
-const send = async (reply, response) => {
+// The reply ops also let go of the request's watch on its client, so that costs no op.
+const send = async (raw, response) => {
+  const reply = raw.reply
   const head = [response.status, [...response.headers]]
   const source = bodySource(response)
 
   if (source === null || typeof source === "string" || source instanceof Uint8Array) {
-    await op("http.reply", reply, ...head, source)
+    await op("http.reply", reply, ...head, source, raw.gone)
 
     return
   }
 
   if (response.headers.has("content-length")) {
-    await op("http.reply", reply, ...head, await response.bytes())
+    await op("http.reply", reply, ...head, await response.bytes(), raw.gone)
 
     return
   }
 
-  const out = await op("http.replyStream", reply, ...head)
+  const out = await op("http.replyStream", reply, ...head, raw.gone)
 
   try {
     for await (const piece of response.body) await op("res.write", out, piece)
@@ -108,6 +110,20 @@ export class Server {
   }
 
   async #handle(raw, handler, onError) {
+    let watching = null
+
+    // Only when the handler asks for request.signal: an op a request is not free.
+    raw.watch = () => {
+      const controller = new AbortController()
+
+      watching = cancellableOp("http.gone", raw.gone)
+      watching.promise.then((gone) => {
+        if (gone) controller.abort(new DOMException("The client went away", "AbortError"))
+      }, () => {})
+
+      return controller.signal
+    }
+
     const request = requestFrom(raw)
 
     peers.set(request, { address: raw.address, port: raw.peerPort, family: raw.family })
@@ -123,10 +139,12 @@ export class Server {
     }
 
     try {
-      await send(raw.reply, response)
+      await send(raw, response)
     } catch (error) {
       // The client went away while the reply was sent; nobody is left to tell.
       if (error?.code !== "ECONNRESET") console.error(error)
+    } finally {
+      watching?.cancel()
     }
   }
 

@@ -14,6 +14,8 @@ pub enum Resource {
     Body(reqwest::Response),
     /// The body of a request that came to the server, cut off past the server's limit.
     Incoming(http_body_util::Limited<hyper::body::Incoming>),
+    /// Hears when a request's client went away before its reply.
+    Gone(tokio::sync::oneshot::Receiver<()>),
     /// A request whose body is still being written, until its response is asked for.
     Pending(Sending),
     /// A port taken for a server that has not started taking requests yet.
@@ -127,6 +129,18 @@ impl Resources {
         }
 
         self.table().remove(&id).is_some()
+    }
+
+    /// True once the client went away, false when the reply went first.
+    pub async fn wait_gone(&self, id: u64) -> Result<bool, OpError> {
+        let slot = self.get(id)?;
+        let mut resource = slot.lock().await;
+
+        let Resource::Gone(gone) = &mut *resource else {
+            return Err(OpError::new("EBADF", "EBADF: that is not a request"));
+        };
+
+        Ok((&mut *gone).await.is_ok())
     }
 
     pub async fn take_pending(

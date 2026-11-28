@@ -452,6 +452,9 @@ export class Request extends Body {
   // The header pairs of a request that came in, made into Headers when first asked for.
   #pairs = null
   #signal
+  // For a request that came in: starts watching whether its client went away, the first
+  // time its signal is asked for, and gives the signal.
+  #watch = null
 
   constructor(input, init = {}) {
     if (input === INCOMING) {
@@ -463,6 +466,7 @@ export class Request extends Body {
       this.#url = init.url
       this.#pairs = init.headers
       this.#signal = null
+      this.#watch = init.watch
 
       return
     }
@@ -508,9 +512,10 @@ export class Request extends Body {
     return this.#headers
   }
 
-  // A signal that never aborts when none was given, as the standard has it.
+  // A signal that never aborts when none was given, as the standard has it; for a request
+  // that came to the server, one that aborts when its client goes away.
   get signal() {
-    this.#signal ??= new AbortController().signal
+    this.#signal ??= this.#watch ? this.#watch() : new AbortController().signal
 
     return this.#signal
   }

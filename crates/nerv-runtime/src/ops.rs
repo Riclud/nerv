@@ -44,6 +44,7 @@ pub fn start(
 
             Box::pin(crate::http::serve(resources, id, max_body as u64))
         }
+        "http.gone" => Box::pin(crate::http::gone(resources, args.id(0)?)),
         "http.next" => Box::pin(crate::http::next(resources, args.id(0)?)),
         "http.reply" => Box::pin(crate::http::reply(
             resources,
@@ -51,12 +52,14 @@ pub fn start(
             args.number(1)?,
             args.pairs(2)?,
             args.body(3)?.unwrap_or_default(),
+            args.id(4)?,
         )),
         "http.replyStream" => Box::pin(crate::http::reply_stream(
             resources,
             args.id(0)?,
             args.number(1)?,
             args.pairs(2)?,
+            args.id(3)?,
         )),
         // tokio's stdin reads on a blocking thread, so a script waiting for input blocks nothing.
         "process.stdin" => Box::pin(async move {

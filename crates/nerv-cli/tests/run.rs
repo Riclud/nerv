@@ -1041,6 +1041,17 @@ fn a_streamed_body_goes_out_as_it_is_written_and_a_proxy_passes_it_on() {
 }
 
 #[test]
+fn request_signal_aborts_when_the_client_goes_away() {
+    let output = run("http-gone.js");
+
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert_eq!(
+        text(&output.stdout),
+        "\"false\"\n\"AbortError\"\n[\"AbortError\",\"The client went away\"]\n"
+    );
+}
+
+#[test]
 fn an_unref_timer_fires_but_does_not_keep_the_program_alive() {
     let output = run_with_internals("timer-unref.js");
 
