@@ -477,6 +477,16 @@ const NORMALIZED = ["DELETE", "GET", "HEAD", "OPTIONS", "POST", "PUT"]
 
 let incoming
 
+// `name\nvalue\n` for every header, as the server packs them, back into pairs.
+const unpack = (packed) => {
+  const parts = packed.split("\n")
+  const pairs = []
+
+  for (let index = 0; index + 1 < parts.length; index += 2) pairs.push([parts[index], parts[index + 1]])
+
+  return pairs
+}
+
 // Marks a request made from one that came to the server: its parts are trusted as they are.
 const INCOMING = Symbol("incoming")
 
@@ -484,7 +494,8 @@ export class Request extends Body {
   #method
   #url
   #headers = null
-  // The header pairs of a request that came in, made into Headers when first asked for.
+  // The headers of a request that came in, packed as the server sends them; made into
+  // Headers when first asked for.
   #pairs = null
   #signal
   // For a request that came in: starts watching whether its client went away, the first
@@ -542,7 +553,7 @@ export class Request extends Body {
   }
 
   get headers() {
-    this.#headers ??= new Headers(this.#pairs)
+    this.#headers ??= new Headers(this.#pairs === null ? undefined : unpack(this.#pairs))
 
     return this.#headers
   }

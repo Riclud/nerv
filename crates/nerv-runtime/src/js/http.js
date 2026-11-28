@@ -40,7 +40,7 @@ const send = async (raw, response) => {
   }
 }
 
-// Where each request came from, for `server.requestIP(request)`.
+// The request as the runtime gave it, for where it came from: `server.requestIP(request)`.
 const peers = new WeakMap()
 
 // Bun's default limit on a request body.
@@ -86,7 +86,11 @@ export class Server {
 
   /** Where the request came from: `{ address, port, family }`. */
   requestIP(request) {
-    return peers.get(request) ?? null
+    const raw = peers.get(request)
+
+    if (raw === undefined) return null
+
+    return { address: raw.address, port: raw.peerPort, family: raw.family }
   }
 
   async #run(handler, onError) {
@@ -127,7 +131,7 @@ export class Server {
 
     const request = requestFrom(raw)
 
-    peers.set(request, { address: raw.address, port: raw.peerPort, family: raw.family })
+    peers.set(request, raw)
 
     let response
 

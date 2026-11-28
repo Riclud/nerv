@@ -207,15 +207,37 @@ const BATCH: usize = 64;
 pub async fn next(resources: Arc<Resources>, id: u64) -> Result<Value, OpError> {
     let arrivals = resources.next_arrivals(id, BATCH).await?;
 
-    let requests = arrivals
+    let rows = arrivals
         .into_iter()
-        .map(|arrival| request_value(&resources, arrival))
+        .map(|arrival| request_row(&resources, arrival))
         .collect();
 
-    Ok(Value::Array(requests))
+    Ok(Value::Records {
+        keys: REQUEST_KEYS.iter().map(|key| key.to_string()).collect(),
+        rows,
+    })
 }
 
-fn request_value(resources: &Resources, arrival: Arrival) -> Value {
+const REQUEST_KEYS: [&str; 9] = [
+    "method", "url", "headers", "body", "reply", "gone", "address", "peerPort", "family",
+];
+
+/// Names and values one after the other, each followed by a line break, which neither can
+/// hold: one string to make instead of a pair of them and an array for every header.
+fn packed_headers(headers: &hyper::HeaderMap) -> String {
+    let mut packed = String::new();
+
+    for (name, value) in headers {
+        packed.push_str(name.as_str());
+        packed.push('\n');
+        packed.push_str(&String::from_utf8_lossy(value.as_bytes()));
+        packed.push('\n');
+    }
+
+    packed
+}
+
+fn request_row(resources: &Resources, arrival: Arrival) -> Vec<Value> {
     let (parts, body) = arrival.request.into_parts();
     let host = parts
         .headers
@@ -228,16 +250,7 @@ fn request_value(resources: &Resources, arrival: Arrival) -> Value {
         parts.uri.path_and_query().map_or("/", |path| path.as_str())
     );
 
-    let headers = parts
-        .headers
-        .iter()
-        .map(|(name, value)| {
-            Value::Array(vec![
-                Value::String(name.as_str().to_string()),
-                Value::String(String::from_utf8_lossy(value.as_bytes()).into_owned()),
-            ])
-        })
-        .collect();
+    let headers = packed_headers(&parts.headers);
 
     // Most requests have no body; then there is nothing to keep open for it.
     let body = match hyper::body::Body::is_end_stream(&body) {
@@ -251,33 +264,24 @@ fn request_value(resources: &Resources, arrival: Arrival) -> Value {
     let reply = resources.add(Resource::Reply(Some(arrival.reply)));
     let gone = resources.add(Resource::Gone(arrival.gone));
 
-    Value::Object(vec![
-        ("method".into(), Value::String(parts.method.to_string())),
-        ("url".into(), Value::String(url)),
-        ("headers".into(), Value::Array(headers)),
-        ("body".into(), body),
-        ("reply".into(), Value::Number(reply as f64)),
-        ("gone".into(), Value::Number(gone as f64)),
-        (
-            "address".into(),
-            Value::String(arrival.peer.ip().to_string()),
+    vec![
+        Value::String(parts.method.to_string()),
+        Value::String(url),
+        Value::String(headers),
+        body,
+        Value::Number(reply as f64),
+        Value::Number(gone as f64),
+        Value::String(arrival.peer.ip().to_string()),
+        Value::Number(f64::from(arrival.peer.port())),
+        Value::String(
+            if arrival.peer.is_ipv4() {
+                "IPv4"
+            } else {
+                "IPv6"
+            }
+            .into(),
         ),
-        (
-            "peerPort".into(),
-            Value::Number(f64::from(arrival.peer.port())),
-        ),
-        (
-            "family".into(),
-            Value::String(
-                if arrival.peer.is_ipv4() {
-                    "IPv4"
-                } else {
-                    "IPv6"
-                }
-                .into(),
-            ),
-        ),
-    ])
+    ]
 }
 
 /// The head of a reply, checked before anything is sent.
