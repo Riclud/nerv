@@ -66,13 +66,29 @@ and the TypeScript compiler work (`transpileModule` in 0.6 s, against 0.3 s on N
 Bun: QuickJS has no JIT to parse 9 MB of code with). `react-dom/server` stops at `stream`,
 `async_hooks` and md5.
 
+### Code written for Bun
+
+`bun:sqlite` and `bun:test` are nerv's `nerv:sqlite` and `nerv:test`, and a global `Bun`
+has what such code reaches for: `Bun.file` (`text`, `json`, `bytes`, `stream`, `exists`,
+`size`, `delete`), `Bun.write` (text, bytes, a `Blob`, a `Response` or another file, which
+is copied), `Bun.CryptoHasher`, `Bun.spawn` and `Bun.spawnSync`, `Bun.argv`, `Bun.env` and
+`Bun.sleep`. `import.meta.dir`, `path` and `file` are there as well as Node's `dirname`
+and `filename`. `nerv test` runs in UTC unless `TZ` is set, as `bun test` does.
+
+ARK's own test suite, written for Bun, runs on nerv unchanged: 84 of its 85 tests pass.
+The one left asks a search of 40 000 hashes to take under 15 s; Bun's JIT does it in
+2.4 s, QuickJS in 16.5.
+
 ### Web globals
 
 Besides `fetch`, `AbortController`, `ReadableStream` and the rest above: `URL` and
 `URLSearchParams` (parsed by the `url` crate, which follows the WHATWG standard),
 `crypto.getRandomValues` and `crypto.randomUUID`, `structuredClone`, `CustomEvent`,
-`navigator`, `global`, `setImmediate`. Not there: `Intl` and `WebAssembly` (QuickJS has
-neither), `Blob`, `FormData`, `Request`, writable and transform streams.
+`navigator`, `global`, `setImmediate`, `Blob`, `File`, `Request`, `Worker`,
+`MessageEvent`, `ErrorEvent`, and `Intl.Collator`, by ICU4X's collator, which also makes
+`localeCompare` follow the locale (the system's by default, from `LC_ALL`, `LC_COLLATE` or
+`LANG`, as in Node). Not there: the rest of `Intl` and `WebAssembly` (QuickJS has
+neither), `FormData`, writable and transform streams.
 
 `nerv:internal/*` modules are nerv's own and cannot be imported.
 
@@ -176,6 +192,42 @@ snapshot of the environment taken on import. `exit(code = 0)` stops the script a
 no `catch` or `finally` sees it, and pending timers, ops and microtasks are dropped. The
 runtime itself ends normally, so a host that runs scripts keeps running. Under `nerv test`,
 `exit` throws an `Error` instead and fails the test that called it.
+
+`stdout.write(text)` and `stderr.write(text)` print without adding a newline.
+
+Programs are started with `spawn` and run to their end with `spawnSync`:
+
+```ts
+import { spawn, spawnSync } from "nerv:process"
+
+const child = await spawn("ffmpeg", ["-i", "in.mp4", "-f", "null", "-"], { stderr: "pipe" })
+const log = await new Response(child.stderr).text()
+const code = await child.exited // 128 + the signal when one ended it
+
+const { code: status, stdout } = spawnSync("git", ["rev-parse", "HEAD"], { input: "" })
+```
+
+stdin is ignored, stdout piped and stderr inherited unless `stdin`, `stdout` and `stderr`
+say `"pipe"`, `"inherit"` or `"ignore"`; `cwd` and `env` (the whole environment) can be
+given. A child has `pid`, `stdin` (`write`, `end`), `stdout` and `stderr` as streams,
+`exited`, `exitCode`, `signalCode` and `kill(signal)`. `spawnSync` blocks the thread, as
+Node's and Bun's do, and gives `{ code, signal, stdout, stderr }` with the output as bytes.
+
+### Workers
+
+```ts
+const worker = new Worker(new URL("./search.ts", import.meta.url))
+
+worker.onmessage = (event) => console.log(event.data)
+worker.postMessage({ query: "cats" })
+// in search.ts: self.onmessage = (event) => postMessage(work(event.data))
+```
+
+A worker runs on a thread of its own with its own engine, so a long computation there
+leaves the main thread free. Messages are copied, not shared: plain objects, arrays, text,
+numbers, booleans, null and `Uint8Array`s. An error in the worker, or one loading it,
+comes to `onerror`. A worker keeps the program alive until it ends (`close()` in it),
+`terminate()` lets it go, or `unref()` lets the program end without it.
 
 ### `nerv:hash`
 
