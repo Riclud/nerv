@@ -1,3 +1,4 @@
+import { raceAbort } from "nerv:internal/abortable"
 import { cancellableOp, op } from "nerv:internal/ops"
 import { isDisturbed, readAllBytes, ReadableStream } from "nerv:internal/streams"
 
@@ -332,32 +333,6 @@ export class Response {
 
     return this.#body
   }
-}
-
-// Waits for `promise`, but settles with the signal's reason as soon as the signal aborts,
-// and then tells the runtime to drop the work behind it.
-const raceAbort = (promise, signal, cancel) => {
-  return new Promise((resolve, reject) => {
-    if (signal.aborted) {
-      cancel()
-      reject(signal.reason)
-
-      return
-    }
-
-    const onabort = () => {
-      cancel()
-      reject(signal.reason)
-    }
-
-    const settle = (settler) => (value) => {
-      signal.removeEventListener("abort", onabort)
-      settler(value)
-    }
-
-    signal.addEventListener("abort", onabort, { once: true })
-    promise.then(settle(resolve), settle(reject))
-  })
 }
 
 // It resolves once the headers are in; the body stays in the runtime until it is read.

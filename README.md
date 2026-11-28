@@ -126,7 +126,9 @@ sha256("abc") // a string is hashed as UTF-8; a Uint8Array works too
 await sha256File("big.iso") // read and hashed in Rust, 1 MiB at a time
 ```
 
-Both give the lowercase hex digest. `sha256File` fails with the same `code`s as `nerv:fs`.
+Both give the lowercase hex digest. `sha256File` fails with the same `code`s as `nerv:fs`,
+and takes a `signal`: aborting rejects with its reason and stops the hashing thread at the
+next megabyte.
 
 ### `nerv test`
 

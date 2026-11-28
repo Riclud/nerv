@@ -358,7 +358,8 @@ fn sha256_matches_known_digests_and_sha256sum() {
              ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\n\
              true\n{expected}\n\
              e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\n\
-             ENOENT\nEISDIR\nEINVAL\nTypeError\n"
+             ENOENT\nEISDIR\nEINVAL\nTypeError\nenough\nAbortError\n\
+             e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\n"
         )
     );
 }

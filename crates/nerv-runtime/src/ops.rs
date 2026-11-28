@@ -7,6 +7,7 @@ use std::future::Future;
 use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -381,28 +382,47 @@ async fn read_bytes(path: String) -> Result<Value, OpError> {
 }
 
 /// The SHA-256 of a file as lowercase hex. The bytes are read and hashed on a blocking
-/// thread, a chunk at a time, and never reach JS.
+/// thread, a chunk at a time, and never reach JS. A cancelled op stops it between chunks.
 async fn sha256_file(path: String) -> Result<Value, OpError> {
     let target = path.clone();
-    let hashed =
-        tokio::task::spawn_blocking(move || hash_reader(&mut std::fs::File::open(target)?))
-            .await
-            .map_err(|error| OpError::new("EIO", format!("EIO: cannot hash {path}: {error}")))?;
+    let stop = StopFlag::default();
+    let stopped = stop.0.clone();
+
+    let hashed = tokio::task::spawn_blocking(move || {
+        hash_reader(&mut std::fs::File::open(target)?, &stopped)
+    })
+    .await
+    .map_err(|error| OpError::new("EIO", format!("EIO: cannot hash {path}: {error}")))?;
 
     hashed
         .map(Value::String)
         .map_err(|error| io_error(error, "hash", &path))
 }
 
+/// Raised when the op holding it is dropped, which is how a cancelled op ends: a blocking
+/// thread cannot be stopped from outside, so it looks at the flag itself.
+#[derive(Default)]
+struct StopFlag(Arc<AtomicBool>);
+
+impl Drop for StopFlag {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
 const CHUNK: usize = 1024 * 1024;
 
 const MAX_READ: f64 = 64.0 * 1024.0 * 1024.0;
 
-fn hash_reader(reader: &mut impl Read) -> Result<String, std::io::Error> {
+fn hash_reader(reader: &mut impl Read, stopped: &AtomicBool) -> Result<String, std::io::Error> {
     let mut hasher = Sha256::new();
     let mut chunk = vec![0; CHUNK];
 
     loop {
+        if stopped.load(Ordering::Relaxed) {
+            return Err(std::io::Error::from(ErrorKind::Interrupted));
+        }
+
         let read = match reader.read(&mut chunk) {
             Ok(0) => break,
             Ok(read) => read,
@@ -840,6 +860,48 @@ mod tests {
                     .starts_with(&format!("{code}: cannot stat /x: "))
             );
         }
+    }
+
+    /// Raises the flag once it has given `before` chunks.
+    struct Raising<'a> {
+        before: usize,
+        given: usize,
+        flag: &'a AtomicBool,
+    }
+
+    impl Read for Raising<'_> {
+        fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+            self.given += 1;
+
+            if self.given == self.before {
+                self.flag.store(true, Ordering::Relaxed);
+            }
+
+            buffer[0] = 1;
+
+            Ok(1)
+        }
+    }
+
+    #[test]
+    fn hashing_stops_at_the_next_chunk_once_the_flag_is_up() {
+        let flag = AtomicBool::new(false);
+        let mut reader = Raising {
+            before: 3,
+            given: 0,
+            flag: &flag,
+        };
+
+        let error = hash_reader(&mut reader, &flag).expect_err("the hash stops");
+
+        assert_eq!(error.kind(), ErrorKind::Interrupted);
+        assert_eq!(reader.given, 3);
+
+        let stop = StopFlag::default();
+        let raised = stop.0.clone();
+
+        drop(stop);
+        assert!(raised.load(Ordering::Relaxed));
     }
 
     #[test]

@@ -29,3 +29,23 @@ try {
 } catch (error) {
   console.log(error.code ?? error.name)
 }
+
+// An aborted hash rejects with the reason; one aborted before it starts never starts.
+const stop = new AbortController()
+const hashing = sha256File(args[0], { signal: stop.signal })
+
+stop.abort(new Error("enough"))
+
+try {
+  await hashing
+} catch (error) {
+  console.log(error.message)
+}
+
+try {
+  await sha256File(args[0], { signal: AbortSignal.abort() })
+} catch (error) {
+  console.log(error.name)
+}
+
+console.log(await sha256File(args[1], { signal: new AbortController().signal }))
