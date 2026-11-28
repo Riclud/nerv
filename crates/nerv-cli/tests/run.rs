@@ -18,12 +18,13 @@ fn run(name: &str) -> Output {
     nerv(&["run", script(name).to_str().unwrap()])
 }
 
-/// Runs a script with an empty directory as its working directory, so it can use relative
-/// paths and leave nothing behind.
-fn run_in_temp_dir(name: &str) -> Output {
+/// Runs a script with a fresh directory as its working directory, so it can use relative
+/// paths and leave nothing behind. `prepare` sets up what the script finds there.
+fn run_in_temp_dir(name: &str, prepare: impl FnOnce(&Path)) -> Output {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}-{}", std::process::id()));
 
     std::fs::create_dir_all(&dir).expect("the temp directory is made");
+    prepare(&dir);
 
     let output = Command::new(env!("CARGO_BIN_EXE_nerv"))
         .args(["run", script(name).to_str().unwrap()])
@@ -267,7 +268,7 @@ fn a_waiting_read_does_not_block_timers() {
 
 #[test]
 fn files_are_written_appended_and_read_as_text_and_bytes() {
-    let output = run_in_temp_dir("fs-files.js");
+    let output = run_in_temp_dir("fs-files.js", |_| {});
 
     assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
     assert_eq!(
@@ -281,5 +282,63 @@ fn files_are_written_appended_and_read_as_text_and_bytes() {
          path coerced\n\
          ENOENT: cannot read missing.txt: No such file or directory (os error 2)\n\
          ENOENT\nEISDIR\nENOENT\nENOENT\nENOTDIR\nEISDIR\nEILSEQ\nEINVAL\nEINVAL\nEINVAL\n"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn directories_and_metadata_work_and_fail_with_node_codes() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    // The superuser reads a locked file anyway, so the test would prove nothing.
+    let user = Command::new("id").arg("-u").output().expect("id runs");
+
+    if text(&user.stdout).trim() == "0" {
+        return;
+    }
+
+    let output = run_in_temp_dir("fs-tree.js", |dir| {
+        symlink("target.txt", dir.join("link")).expect("the link is made");
+        std::fs::write(dir.join("locked.txt"), "secret").expect("the file is made");
+        std::fs::set_permissions(
+            dir.join("locked.txt"),
+            std::fs::Permissions::from_mode(0o000),
+        )
+        .expect("the file is locked");
+    });
+
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert_eq!(
+        text(&output.stdout),
+        r#"[{"name":"er","isFile":false,"isDirectory":true,"isSymlink":false}]
+["EEXIST","ENOENT","ENOTDIR","EEXIST"]
+[{"name":"a.txt","isFile":true,"isDirectory":false,"isSymlink":false},{"name":"b.txt","isFile":true,"isDirectory":false,"isSymlink":false},{"name":"sub","isFile":false,"isDirectory":true,"isSymlink":false}]
+[{"name":"link","isFile":false,"isDirectory":false,"isSymlink":true},{"name":"locked.txt","isFile":true,"isDirectory":false,"isSymlink":false},{"name":"plain.txt","isFile":true,"isDirectory":false,"isSymlink":false},{"name":"target.txt","isFile":true,"isDirectory":false,"isSymlink":false},{"name":"tree","isFile":false,"isDirectory":true,"isSymlink":false}]
+["ENOENT","ENOTDIR"]
+["size","isFile","isDirectory","isSymlink","mtimeMs","atimeMs","birthtimeMs","mode"]
+[12,true,false,false]
+[true,true,"number",true]
+true
+[true,false,false,true,12]
+["ENOENT","ENOENT"]
+[1500000000000,1600000000000.5]
+["ENOENT","EINVAL"]
+[true,true,false,false]
+true
+a
+["ENOENT","EINVAL"]
+[false,"a"]
+["ENOENT","EISDIR"]
+"EACCES"
+"EACCES"
+[true,true,false]
+true
+"ENOENT"
+"ENOTEMPTY"
+false
+[false,true]
+false
+"ENOENT"
+"#
     );
 }
