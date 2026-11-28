@@ -349,6 +349,13 @@ const CREATE = Symbol("create")
 let abortSignal
 let newSignal
 
+// Takes the listeners of a combined signal off its sources, once it aborted or was collected.
+const forget = (listeners) => {
+  for (const [source, listener] of listeners) source.deref()?.removeEventListener("abort", listener)
+}
+
+const collected = new FinalizationRegistry(forget)
+
 export class AbortSignal extends EventTarget {
   #aborted = false
   #reason = undefined
@@ -460,18 +467,25 @@ export class AbortSignal extends EventTarget {
 
     if (done) return AbortSignal.abort(done.reason)
 
+    // The sources hold the new signal only weakly: one long-lived source (a server's
+    // shutdown) shared by many short ones must not keep every signal made from it alive.
     const signal = newSignal()
+    const held = new WeakRef(signal)
     const listeners = sources.map((source) => {
       const listener = () => {
-        for (const [other, forget] of listeners) other.removeEventListener("abort", forget)
+        forget(listeners)
 
-        abortSignal(signal, source.reason)
+        const dependent = held.deref()
+
+        if (dependent) abortSignal(dependent, source.reason)
       }
 
       source.addEventListener("abort", listener, { once: true })
 
-      return [source, listener]
+      return [new WeakRef(source), listener]
     })
+
+    collected.register(signal, listeners)
 
     return signal
   }

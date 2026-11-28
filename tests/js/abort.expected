@@ -62,3 +62,4 @@ NotFoundError 8 NotFoundError: boom [object DOMException]
 Error Error 20
 20 23 0
 true
+true

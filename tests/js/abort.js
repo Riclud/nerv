@@ -127,3 +127,27 @@ show(exception.name, exception.code, String(exception), Object.prototype.toStrin
 show(new DOMException().name, new DOMException("m").name, new DOMException("m", { name: "AbortError" }).code)
 show(DOMException.ABORT_ERR, DOMException.TIMEOUT_ERR, new DOMException("x", "Custom").code)
 show(new DOMException("c", { name: "AbortError", cause: why }).cause === why)
+
+// Signals made with any() from a long-lived source do not pile up on it once they are gone.
+const longLived = new AbortController()
+let attached = 0
+
+const realAdd = longLived.signal.addEventListener.bind(longLived.signal)
+const realRemove = longLived.signal.removeEventListener.bind(longLived.signal)
+
+longLived.signal.addEventListener = (...args) => {
+  attached += 1
+  realAdd(...args)
+}
+longLived.signal.removeEventListener = (...args) => {
+  attached -= 1
+  realRemove(...args)
+}
+
+const makeMany = () => {
+  for (let index = 0; index < 1000; index++) AbortSignal.any([longLived.signal, new AbortController().signal])
+}
+
+makeMany()
+await new Promise((resolve) => setTimeout(resolve, 10))
+console.log(attached < 1000)
