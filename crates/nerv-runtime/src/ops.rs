@@ -114,6 +114,7 @@ pub struct Host {
     testing: bool,
     hashes: crate::crypto::Hashes,
     databases: crate::sqlite::Databases,
+    collators: crate::intl::Collators,
 }
 
 /// How far the tests of a file got, as `nerv:test` reported it. The runner keeps it here,
@@ -151,6 +152,7 @@ impl Host {
             testing: false,
             hashes: crate::crypto::Hashes::default(),
             databases: crate::sqlite::Databases::default(),
+            collators: crate::intl::Collators::default(),
         })
     }
 
@@ -234,6 +236,16 @@ impl SyncOps for Host {
             "process.cwd" => cwd(),
             "process.platform" => Ok(platform()),
             "process.terminals" => Ok(terminals()),
+            "intl.collator" => self.collators.get(
+                &args.string(0)?,
+                &args.string(1)?,
+                args.flag(2)?,
+                args.flag(3)?,
+            ),
+            "intl.compare" => {
+                self.collators
+                    .compare(args.count(0)?, &args.string(1)?, &args.string(2)?)
+            }
             "process.spawnSync" => {
                 let spawn = crate::child::parse(args.string(0)?, args.take(1), args.take(2))?;
 

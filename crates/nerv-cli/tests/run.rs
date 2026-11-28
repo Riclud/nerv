@@ -790,6 +790,42 @@ fn programs_are_started_piped_waited_and_killed() {
 }
 
 #[test]
+fn collation_follows_the_locale_as_in_node() {
+    // The default locale is the system's, so the test sets it; the expected output was
+    // printed by Node 26 under the same LANG.
+    let output = Command::new(env!("CARGO_BIN_EXE_nerv"))
+        .args(["run", script("intl.js").to_str().unwrap()])
+        .env("LANG", "ru_RU.UTF-8")
+        .env_remove("LC_ALL")
+        .env_remove("LC_COLLATE")
+        .output()
+        .expect("nerv starts");
+    let expected = std::fs::read_to_string(script("intl.expected")).expect("the expected output");
+
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert_eq!(text(&output.stdout), expected);
+}
+
+#[test]
+fn blob_and_file_behave_as_in_node() {
+    let output = run("blob.js");
+    let expected = std::fs::read_to_string(script("blob.expected")).expect("the expected output");
+
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert_eq!(text(&output.stdout), expected);
+}
+
+#[test]
+fn the_bun_global_does_what_bun_does() {
+    let output = run_in_temp_dir("bun-global.js", |_| {});
+    let expected =
+        std::fs::read_to_string(script("bun-global.expected")).expect("the expected output");
+
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert_eq!(text(&output.stdout), expected);
+}
+
+#[test]
 fn an_unref_timer_fires_but_does_not_keep_the_program_alive() {
     let output = run_with_internals("timer-unref.js");
 
@@ -837,7 +873,10 @@ fn performance_counts_milliseconds_from_the_start() {
 fn modules_know_their_url_and_whether_they_are_main() {
     let output = run("meta.js");
 
-    assert_eq!(text(&output.stdout), "true true true\n");
+    assert_eq!(
+        text(&output.stdout),
+        "true true true\ntrue true meta.js true true\n"
+    );
 }
 
 // A read from a pipe nobody writes to yet cannot finish; a timer must still run meanwhile.
@@ -1274,7 +1313,7 @@ fn a_response_body_is_read_in_pieces_as_they_arrive() {
 "built"
 null
 ["hi!",true]
-"a body must be a string, a Uint8Array, a ReadableStream or null"
+"a body must be a string, a Uint8Array, an ArrayBuffer, a Blob, a ReadableStream or null"
 "#
     );
 }

@@ -1,4 +1,5 @@
 import { lazyGlobals } from "nerv:internal/globals"
+import { importSync } from "nerv:internal/script"
 
 // fetch is compiled on first use, so a script without network pays nothing for it.
 lazyGlobals("nerv:internal/fetch", ["fetch", "Headers", "Request", "Response"])
@@ -31,9 +32,30 @@ lazyGlobals("nerv:internal/url", ["URL", "URLSearchParams"])
 
 lazyGlobals("nerv:internal/clone", ["structuredClone"])
 
+lazyGlobals("nerv:internal/blob", ["Blob", "File"])
+
+// Bun's global, for code written for Bun.
+lazyGlobals("nerv:internal/bun", ["Bun"])
+
 lazyGlobals("nerv:internal/navigator", ["navigator"])
 
 // Node's names: `global` for globalThis, and immediates as timers of no delay.
 globalThis.global = globalThis
 globalThis.setImmediate = (callback, ...args) => setTimeout(callback, 0, ...args)
 globalThis.clearImmediate = (id) => clearTimeout(id)
+
+lazyGlobals("nerv:internal/intl", ["Intl"])
+
+// QuickJS compares by code units whatever the locale; this goes through Intl's collator, so
+// `a.localeCompare(b, "ru")` sorts as it does elsewhere. The collator loads on first use.
+let compareStrings
+
+Object.defineProperty(String.prototype, "localeCompare", {
+  value: function localeCompare(that, locales = undefined, options = undefined) {
+    compareStrings ??= importSync("nerv:internal/intl").compareStrings
+
+    return compareStrings(String(this), String(that), locales, options)
+  },
+  writable: true,
+  configurable: true,
+})

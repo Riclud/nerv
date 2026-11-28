@@ -6,6 +6,7 @@ mod crypto;
 mod event_loop;
 mod files;
 mod http;
+mod intl;
 mod modules;
 mod ops;
 mod packages;
