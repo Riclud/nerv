@@ -62,9 +62,15 @@ A global `process` is there for packages that read it: `env`, `argv`, `platform`
 `isTTY`; scripts should import `nerv:process`.
 
 What was tried: `css-select`, `node-html-parser`, `source-map`, `drizzle-orm`, `react`
-and the TypeScript compiler work (`transpileModule` in 0.6 s, against 0.3 s on Node and
-Bun: QuickJS has no JIT to parse 9 MB of code with). `react-dom/server` stops at `stream`,
-`async_hooks` and md5.
+and the TypeScript compiler work. `react-dom/server` stops at `stream`, `async_hooks` and
+md5.
+
+A CommonJS file of 64 KiB or more is compiled once and its bytecode kept in
+`$XDG_CACHE_HOME/nerv/bytecode` (`~/.cache` by default), named by the hash of the file's
+name, its code and nerv's version; `NERV_NO_CACHE=1` turns it off. The TypeScript compiler
+(9 MB) imports in 0.52 s the first time and 0.23 s after, and `transpileModule` end to end
+takes 0.25 s against Node's 0.31. The bytecode keeps the source, so `toString` of a
+function reads the same on every run; that makes it big (38 MB for that compiler).
 
 ### Code written for Bun
 

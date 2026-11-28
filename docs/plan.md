@@ -53,8 +53,9 @@ needs abstracting shows up once there is a second engine, not before.
 14. **ARK's core on nerv.** Run ARK's storage code unchanged, and fix what it stops at.
     Its test suite passes but for one timing test: child processes, `Bun`'s global,
     `Intl.Collator`, Web Workers, byte paths and file modes were what it took.
-15. **Speed where the interpreter is slow.** A bytecode cache for big packages (the
-    TypeScript compiler parses in 0.6 s), and a look at what ARK's hash search spends.
+15. **Speed where the interpreter is slow.** A bytecode cache for big packages (done:
+    the TypeScript compiler imports in 0.23 s instead of 0.52), and a look at what ARK's
+    hash search spends.
 16. **The ARK server.** ARK's core behind `nerv:http`, on the machine with the disk.
 
 From the first day:
