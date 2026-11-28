@@ -43,7 +43,9 @@ does: `{ a: 1, b: 'x' }`, `[ 1, 2, 3 ]`, `Map(1) { 'a' => 1 }`, `[Function: name
 names, `<ref *1>` for cycles, `[Object]` below depth 2, long lines broken at about 80
 characters, and the `%s %d %i %f %j %o %O %c %%` specifiers. Strings are quoted only inside
 other values. A class can shape its own output with a method under
-`Symbol.for("nodejs.util.inspect.custom")`, as in Node. `tests/js/console.expected` is what Node 26 prints for `tests/js/console.js`.
+`Symbol.for("nodejs.util.inspect.custom")`, as in Node, and an error whose name is not its
+class shows both, like `DOMException [AbortError]: m`. `tests/js/console.expected` is what
+Node 26 prints for `tests/js/console.js`.
 
 ### `performance`
 

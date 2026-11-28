@@ -130,3 +130,11 @@ Tagged<2> [ Tagged<1> ] { a: { b: Tagged<0> } }
   t: one
   two
 }
+ValidationError: kept the name
+    at v (app.js:1:1)
+NamedError [OtherError]: another name
+    at n (app.js:2:2)
+{
+  in: NamedError [OtherError]: nested
+      at n (app.js:3:3)
+}

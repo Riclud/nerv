@@ -397,7 +397,7 @@ impl<'a, 'js> Inspector<'a, 'js> {
                 parts.open = "{".to_string();
             }
             Kind::Error => {
-                parts.base = self.error_base(object);
+                parts.base = self.error_base(object, constructor);
                 parts.open = "{".to_string();
             }
             Kind::Date => {
@@ -629,13 +629,24 @@ impl<'a, 'js> Inspector<'a, 'js> {
     }
 
     // QuickJS keeps only the frames in `stack`; the name and message go on the first line.
-    fn error_base(&self, error: &Object<'js>) -> String {
+    // As in Node, an error whose name is not its class shows the class: `DOMException
+    // [AbortError]: m`, or `ValidationError: m` for a subclass that kept the name `Error`.
+    fn error_base(&self, error: &Object<'js>, constructor: Option<&str>) -> String {
         let name: String = error.get("name").unwrap_or_else(|_| "Error".to_string());
         let message: String = error.get("message").unwrap_or_default();
         let stack: String = error.get("stack").unwrap_or_default();
+        let named = match constructor {
+            Some(class) if name.ends_with("Error") && class != name => {
+                match class.contains(&name) {
+                    true => class.to_string(),
+                    false => format!("{class} [{name}]"),
+                }
+            }
+            _ => name,
+        };
         let head = match message.is_empty() {
-            true => name,
-            false => format!("{name}: {message}"),
+            true => named,
+            false => format!("{named}: {message}"),
         };
 
         if stack.is_empty() {

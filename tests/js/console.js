@@ -121,3 +121,15 @@ class Tall {
 
 console.log(new Tagged(), [new Tagged()], { a: { b: new Tagged() } })
 console.log(new Wrapped(), { w: new Wrapped() }, { t: new Tall() })
+
+class ValidationError extends Error {}
+
+class NamedError extends Error {
+  get name() {
+    return "OtherError"
+  }
+}
+
+show(withStack(new ValidationError("kept the name"), "    at v (app.js:1:1)"))
+show(withStack(new NamedError("another name"), "    at n (app.js:2:2)"))
+show({ in: withStack(new NamedError("nested"), "    at n (app.js:3:3)") })
