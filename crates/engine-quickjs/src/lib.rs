@@ -1,6 +1,7 @@
 //! QuickJS-ng behind nerv's engine trait. Everything that touches the engine lives here.
 
 mod console;
+mod globals;
 mod modules;
 mod ops;
 mod rejections;
@@ -60,6 +61,7 @@ impl QuickJs {
         context.with(|ctx| {
             console::install(&ctx, output, modules.clone())
                 .and_then(|()| text::install(&ctx))
+                .and_then(|()| globals::install(&ctx, modules.clone()))
                 .and_then(|()| timers::install(&ctx, timers.clone(), scheduler.clone()))
                 .and_then(|()| ops::install(&ctx, ops.clone(), scheduler))
                 .map_err(|err| failure(&ctx, err, modules.as_ref()))

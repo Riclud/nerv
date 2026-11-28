@@ -1,14 +1,4 @@
-import { Headers, Response, fetch } from "nerv:fetch"
+import { lazyGlobals } from "nerv:internal/globals"
 
-const install = (name, value) => {
-  Object.defineProperty(globalThis, name, {
-    value,
-    writable: true,
-    configurable: true,
-    enumerable: false,
-  })
-}
-
-install("fetch", fetch)
-install("Headers", Headers)
-install("Response", Response)
+// fetch is compiled on first use, so a script without network pays nothing for it.
+lazyGlobals("nerv:internal/fetch", ["fetch", "Headers", "Response"])

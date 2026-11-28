@@ -534,3 +534,14 @@ fn text_is_encoded_and_decoded_as_utf8() {
          TypeError the data is not valid UTF-8\nRangeError\n"
     );
 }
+
+#[test]
+fn fetch_is_a_lazy_global_shared_with_its_module() {
+    let output = run("lazy-globals.js");
+
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert_eq!(
+        text(&output.stdout),
+        "function function true\nfalse\nreplaced\n"
+    );
+}
