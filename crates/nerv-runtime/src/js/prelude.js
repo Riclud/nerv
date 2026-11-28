@@ -23,3 +23,5 @@ lazyGlobals("nerv:internal/streams", [
 // Node's `process`, for packages written for Node; scripts import nerv:process.
 lazyGlobals("nerv:internal/node-process", ["process"])
 lazyGlobals("node:buffer", ["Buffer"])
+
+lazyGlobals("nerv:internal/crypto", ["crypto"])

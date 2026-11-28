@@ -72,6 +72,7 @@ pub struct Host {
     time_origin: f64,
     // Under `nerv test`, `exit` throws: one test must not end the run of all of them.
     testing: bool,
+    hashes: crate::crypto::Hashes,
 }
 
 /// How far the tests of a file got, as `nerv:test` reported it. The runner keeps it here,
@@ -107,6 +108,7 @@ impl Host {
             started: Instant::now(),
             time_origin: millis(SystemTime::now()),
             testing: false,
+            hashes: crate::crypto::Hashes::default(),
         })
     }
 
@@ -190,6 +192,14 @@ impl SyncOps for Host {
             "process.cwd" => cwd(),
             "process.platform" => Ok(platform()),
             "process.terminals" => Ok(terminals()),
+            "crypto.random" => crate::crypto::random(args.size(0)?),
+            "crypto.hashStart" => self.hashes.start(&args.string(0)?, None),
+            "crypto.hmacStart" => self
+                .hashes
+                .start(&args.string(0)?, Some(args.text_or_bytes(1)?)),
+            "crypto.hashUpdate" => self.hashes.update(args.id(0)?, &args.text_or_bytes(1)?),
+            "crypto.hashFinish" => self.hashes.finish(args.id(0)?),
+            "crypto.hashDrop" => Ok(self.hashes.drop_hash(args.id(0)?)),
             "os.parallelism" => Ok(Value::Number(
                 std::thread::available_parallelism().map_or(1, usize::from) as f64,
             )),

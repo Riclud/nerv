@@ -738,10 +738,12 @@ version = "0.1.0"
 name = "nerv-runtime"
 version = "0.1.0"
 dependencies = [
+ "getrandom",
  "nerv-engine",
  "oxc",
  "oxc_sourcemap",
  "reqwest",
+ "ring",
  "rustls",
  "serde_json",
  "sha2",

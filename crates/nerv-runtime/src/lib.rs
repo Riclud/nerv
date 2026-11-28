@@ -1,6 +1,7 @@
 //! The runtime around an engine: what a script can reach and when it runs.
 
 mod commonjs;
+mod crypto;
 mod event_loop;
 mod files;
 mod modules;
