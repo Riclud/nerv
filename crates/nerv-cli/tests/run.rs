@@ -760,6 +760,16 @@ true
 }
 
 #[test]
+fn parse_args_reads_a_command_line_as_node_does() {
+    let output = run("parse-args.js");
+    let expected =
+        std::fs::read_to_string(script("parse-args.expected")).expect("the expected output");
+
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert_eq!(text(&output.stdout), expected);
+}
+
+#[test]
 fn an_unref_timer_fires_but_does_not_keep_the_program_alive() {
     let output = run_with_internals("timer-unref.js");
 

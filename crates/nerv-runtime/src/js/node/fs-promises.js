@@ -16,6 +16,7 @@ export const {
   realpath,
   utimes,
   access,
+  mkdtemp,
   constants,
 } = promises
 

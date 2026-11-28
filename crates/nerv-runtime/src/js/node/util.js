@@ -135,6 +135,124 @@ export const isDeepStrictEqual = (left, right) => equal(left, right, new Map())
 
 export const isArray = Array.isArray
 
+const parseError = (code, message) => Object.assign(new TypeError(message), { code })
+
+/**
+ * Node's command line parser: `--name value`, `--name=value`, `-n value`, grouped short
+ * flags (`-ab`), `--` before plain arguments, and defaults.
+ */
+export const parseArgs = (config = {}) => {
+  const { args = globalThis.process?.argv.slice(2) ?? [], options = {}, strict = true, allowPositionals = !strict } = config
+  const values = { __proto__: null }
+  const positionals = []
+  const byShort = new Map(Object.entries(options).filter(([, option]) => option.short).map(([name, option]) => [option.short, name]))
+
+  const store = (name, value) => {
+    const option = options[name]
+
+    if (!option) {
+      const flag = `${name.length === 1 ? "-" : "--"}${name}`
+
+      // Node's own words, its missing closing quote included.
+      if (strict) {
+        throw parseError(
+          "ERR_PARSE_ARGS_UNKNOWN_OPTION",
+          `Unknown option '${flag}'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- "${flag}"`,
+        )
+      }
+
+      values[name] = value ?? true
+
+      return
+    }
+
+    if (option.type === "boolean" && typeof value === "string" && strict) {
+      throw parseError("ERR_PARSE_ARGS_INVALID_OPTION_VALUE", `Option '--${name}' does not take an argument`)
+    }
+
+    if (option.type === "string" && typeof value !== "string" && strict) {
+      const short = option.short ? `-${option.short}, ` : ""
+
+      throw parseError("ERR_PARSE_ARGS_INVALID_OPTION_VALUE", `Option '${short}--${name} <value>' argument missing`)
+    }
+
+    const stored = option.type === "boolean" ? true : value
+
+    if (option.multiple) {
+      values[name] = [...(values[name] ?? []), stored]
+
+      return
+    }
+
+    values[name] = stored
+  }
+
+  const takesValue = (name) => options[name]?.type === "string"
+
+  for (let index = 0; index < args.length; index++) {
+    const arg = args[index]
+
+    if (arg === "--") {
+      positionals.push(...args.slice(index + 1))
+      break
+    }
+
+    if (arg.startsWith("--")) {
+      const [name, inline] = arg.slice(2).split(/=(.*)/s, 2)
+      const next = args[index + 1]
+
+      if (inline !== undefined) {
+        store(name, inline)
+      } else if (takesValue(name) && next !== undefined && !next.startsWith("-")) {
+        store(name, next)
+        index++
+      } else {
+        store(name, undefined)
+      }
+
+      continue
+    }
+
+    if (arg.startsWith("-") && arg.length > 1) {
+      const letters = arg.slice(1)
+
+      for (let at = 0; at < letters.length; at++) {
+        const name = byShort.get(letters[at]) ?? letters[at]
+
+        if (!takesValue(name)) {
+          store(name, undefined)
+          continue
+        }
+
+        const rest = letters.slice(at + 1)
+
+        if (rest !== "") {
+          store(name, rest)
+        } else {
+          store(name, args[index + 1])
+          index++
+        }
+
+        break
+      }
+
+      continue
+    }
+
+    if (!allowPositionals) {
+      throw parseError("ERR_PARSE_ARGS_UNEXPECTED_POSITIONAL", `Unexpected argument '${arg}'. This command does not take positional arguments`)
+    }
+
+    positionals.push(arg)
+  }
+
+  for (const [name, option] of Object.entries(options)) {
+    if (values[name] === undefined && option.default !== undefined) values[name] = option.default
+  }
+
+  return { values, positionals }
+}
+
 const { TextDecoder, TextEncoder } = globalThis
 
 export { TextDecoder, TextEncoder }
@@ -149,6 +267,7 @@ export default {
   types,
   isDeepStrictEqual,
   isArray,
+  parseArgs,
   TextEncoder,
   TextDecoder,
 }

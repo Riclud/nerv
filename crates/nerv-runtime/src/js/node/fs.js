@@ -238,6 +238,29 @@ export const utimesSync = (path, atime, mtime) => {
   opSync("fs.setTimes", toPath(path), milliseconds(atime), milliseconds(mtime))
 }
 
+const SUFFIX = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+
+// Six random characters after the prefix, as Node adds; a name taken already is drawn again.
+const tempName = (prefix) => {
+  const bytes = opSync("crypto.random", 6)
+
+  return `${toPath(prefix)}${Array.from(bytes, (byte) => SUFFIX[byte % SUFFIX.length]).join("")}`
+}
+
+export const mkdtempSync = (prefix) => {
+  for (;;) {
+    const path = tempName(prefix)
+
+    try {
+      opSync("fs.mkdir", path, false)
+
+      return path
+    } catch (error) {
+      if (error.code !== "EEXIST") throw error
+    }
+  }
+}
+
 export const accessSync = (path, _mode = constants.F_OK) => {
   // Being there is all nerv checks; the rights come with the call that uses the file.
   opSync("fs.stat", toPath(path))
@@ -292,6 +315,19 @@ export const promises = {
   access: async (path) => {
     await files.stat(toPath(path))
   },
+  mkdtemp: async (prefix) => {
+    for (;;) {
+      const path = tempName(prefix)
+
+      try {
+        await files.mkdir(path)
+
+        return path
+      } catch (error) {
+        if (error.code !== "EEXIST") throw error
+      }
+    }
+  },
   constants,
 }
 
@@ -324,6 +360,7 @@ export const copyFile = callback(promises.copyFile)
 export const realpath = callback(promises.realpath)
 export const utimes = callback(promises.utimes)
 export const access = callback(promises.access)
+export const mkdtemp = callback(promises.mkdtemp)
 
 // Deprecated in Node and kept there: the callback gets only a boolean.
 export const exists = (path, done) => {
@@ -350,6 +387,7 @@ export default {
   realpathSync,
   utimesSync,
   accessSync,
+  mkdtempSync,
   promises,
   readFile,
   writeFile,
@@ -366,5 +404,6 @@ export default {
   realpath,
   utimes,
   access,
+  mkdtemp,
   exists,
 }
