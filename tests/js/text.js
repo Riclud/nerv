@@ -18,3 +18,21 @@ try {
 } catch (error) {
   console.log(error.name)
 }
+
+// Streaming decode: a character cut between pieces waits for the rest.
+const cutBytes = new TextEncoder().encode("﻿é✓😀﻿")
+const streamed = []
+
+for (let size = 1; size <= 4; size++) {
+  const decoder = new TextDecoder()
+
+  let decodedText = ""
+
+  for (let index = 0; index < cutBytes.length; index += size) decodedText += decoder.decode(cutBytes.subarray(index, index + size), { stream: true })
+
+  streamed.push(decodedText + decoder.decode())
+}
+
+const unfinished = new TextDecoder()
+
+console.log(JSON.stringify([...new Set(streamed)]), JSON.stringify(unfinished.decode(new Uint8Array([0xe2, 0x9c]), { stream: true }) + unfinished.decode()))
