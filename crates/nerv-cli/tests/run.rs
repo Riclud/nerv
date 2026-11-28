@@ -3,7 +3,7 @@ use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 fn script(name: &str) -> PathBuf {
@@ -577,7 +577,26 @@ fn respond(stream: &mut TcpStream, status: &str, headers: &[&str], body: &[u8]) 
     stream.write_all(body).expect("the body is sent");
 }
 
-fn answer(mut stream: TcpStream) {
+/// Holds `/drip` back until `/go` opens it; once open it stays open.
+#[derive(Default)]
+struct Gate {
+    open: Mutex<bool>,
+    opened: Condvar,
+}
+
+impl Gate {
+    fn open(&self) {
+        *self.open.lock().unwrap() = true;
+        self.opened.notify_all();
+    }
+
+    fn wait(&self) {
+        let open = self.open.lock().unwrap();
+        let _open = self.opened.wait_while(open, |open| !*open).unwrap();
+    }
+}
+
+fn answer(mut stream: TcpStream, gate: &Gate) {
     let request = read_request(&mut stream);
     let header = |name: &str| {
         request
@@ -612,6 +631,18 @@ fn answer(mut stream: TcpStream) {
         }
         "/bytes" => respond(&mut stream, "200 OK", &[], &(0..=255).collect::<Vec<u8>>()),
         "/bad-utf8" => respond(&mut stream, "200 OK", &[], b"a\xffb"),
+        "/drip" => {
+            let head = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
+
+            // A client that gave up has closed the connection; that is not an error here.
+            let _ = stream.write_all(format!("{head}5\r\nfirst\r\n").as_bytes());
+            gate.wait();
+            let _ = stream.write_all(b"7\r\n second\r\n0\r\n\r\n");
+        }
+        "/go" => {
+            gate.open();
+            respond(&mut stream, "200 OK", &[], b"go");
+        }
         _ => respond(&mut stream, "404 Not Found", &[], b"nothing here"),
     }
 }
@@ -621,9 +652,13 @@ fn serve() -> u16 {
     let listener = TcpListener::bind("127.0.0.1:0").expect("a port is free");
     let port = listener.local_addr().expect("an address").port();
 
+    let gate = Arc::new(Gate::default());
+
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
-            std::thread::spawn(move || answer(stream));
+            let gate = gate.clone();
+
+            std::thread::spawn(move || answer(stream, &gate));
         }
     });
 
@@ -757,7 +792,8 @@ true
 ["TimeoutError","The operation was aborted due to timeout",true]
 "any"
 "4"
-[200,"ok"]
+[200,["AbortError","This operation was aborted",true]]
+"ok"
 1
 "the signal must be an AbortSignal"
 "ok"
@@ -775,8 +811,93 @@ true
     assert_eq!(
         asked,
         [
-            "/hang", "/hang", "/hang", "/hang", "/hung", "/ok", "/ok", "/ok", "/ok"
+            "/hang", "/hang", "/hang", "/hang", "/hung", "/ok", "/ok", "/ok", "/ok", "/ok"
         ]
+    );
+}
+
+#[test]
+fn a_response_body_is_read_in_pieces_as_they_arrive() {
+    let port = serve();
+    let output = run_in_temp_dir("fetch-stream.js", |dir| {
+        std::fs::write(dir.join("port"), port.to_string()).expect("the port is written");
+    });
+
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert_eq!(
+        text(&output.stdout),
+        r#""first"
+"AbortError"
+["first",true,true]
+"go"
+" second"
+"hello from the server"
+["the body of this response was already read",false]
+[true,"TypeError"]
+[256,0,256]
+"built"
+null
+["hi!",true]
+"a body must be a string, a Uint8Array, a ReadableStream or null"
+"#
+    );
+}
+
+#[test]
+fn streams_pull_queue_cancel_and_fail_like_the_standard() {
+    let output = run("streams.js");
+
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert_eq!(
+        text(&output.stdout),
+        r#"[["start","pull 1","pull 2"],false]
+[{"value":1,"done":false},true]
+[{"value":2,"done":false},{"value":3,"done":false},{"done":true},["start","pull 1","pull 2","pull 3"]]
+"closed"
+"the stream is locked to a reader"
+{"value":"a","done":false}
+["the reader was released","the reader was released",false]
+"b"
+{"done":true}
+[["no reason"],false,{"value":2,"done":false}]
+undefined
+["no reason","why"]
+1
+[{"value":"late","done":false},1]
+["TypeError",0]
+["source broke","source broke"]
+"source broke"
+"start threw"
+6
+"RangeError"
+"RangeError"
+["[object ReadableStream]","RangeError","TypeError","TypeError"]
+"a locked stream cannot be cancelled"
+"#
+    );
+}
+
+#[test]
+fn files_are_opened_and_read_and_written_in_pieces() {
+    let output = run_in_temp_dir("fs-handles.js", |_| {});
+
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert_eq!(
+        text(&output.stdout),
+        r#""one two"
+["one ","two",null]
+"EBADF"
+"one two three"
+"ENOENT"
+"EEXIST"
+"TypeError"
+"EINVAL"
+[65536,34464]
+[100000,true]
+65536
+"EBADF"
+"files are opened with open() or create()"
+"#
     );
 }
 

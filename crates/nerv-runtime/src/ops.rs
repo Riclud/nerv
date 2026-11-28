@@ -7,7 +7,7 @@ use std::future::Future;
 use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
 use nerv_engine::{OpError, SyncOps, Value};
@@ -15,13 +15,19 @@ use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt;
 
 use crate::RunError;
+use crate::resources::{Resource, Resources};
 
 pub type OpFuture = Pin<Box<dyn Future<Output = Result<Value, OpError>> + Send>>;
 
 /// The future for an op, or an error at once when there is no such op or its arguments
 /// are wrong.
-pub fn start(name: &str, args: Vec<Value>) -> Result<OpFuture, OpError> {
+pub fn start(
+    resources: &Arc<Resources>,
+    name: &str,
+    args: Vec<Value>,
+) -> Result<OpFuture, OpError> {
     let mut args = Args::new(name, args);
+    let resources = resources.clone();
 
     let future: OpFuture = match name {
         "fs.readText" => Box::pin(read_text(args.string(0)?)),
@@ -39,8 +45,14 @@ pub fn start(name: &str, args: Vec<Value>) -> Result<OpFuture, OpError> {
         "fs.exists" => Box::pin(exists(args.string(0)?)),
         "fs.setTimes" => Box::pin(set_times(args.string(0)?, args.number(1)?, args.number(2)?)),
         "fs.realPath" => Box::pin(real_path(args.string(0)?)),
+        "fs.open" => Box::pin(open(resources, args.string(0)?, open_options(&mut args)?)),
+        "res.read" => Box::pin(read(resources, args.id(0)?, args.size(1)?)),
+        "res.readAll" => Box::pin(read_all(resources, args.id(0)?)),
+        "res.write" => Box::pin(write(resources, args.id(0)?, args.text_or_bytes(1)?)),
+        "res.close" => Box::pin(close(resources, args.id(0)?)),
         "hash.sha256File" => Box::pin(sha256_file(args.string(0)?)),
         "net.fetch" => Box::pin(fetch(
+            resources,
             args.string(0)?,
             args.string(1)?,
             args.pairs(2)?,
@@ -313,6 +325,26 @@ impl<'a> Args<'a> {
         }
     }
 
+    /// The id of a resource.
+    fn id(&mut self, index: usize) -> Result<u64, OpError> {
+        match self.take(index) {
+            Value::Number(number) if number.fract() == 0.0 && number >= 1.0 => Ok(number as u64),
+            _ => Err(self.wrong(index, "a resource id")),
+        }
+    }
+
+    /// How many bytes to read at most: a whole number from 1 to 64 MiB.
+    fn size(&mut self, index: usize) -> Result<usize, OpError> {
+        match self.take(index) {
+            Value::Number(number)
+                if number.fract() == 0.0 && (1.0..=MAX_READ).contains(&number) =>
+            {
+                Ok(number as usize)
+            }
+            _ => Err(self.wrong(index, "a whole number of bytes from 1 to 64 MiB")),
+        }
+    }
+
     /// A process exit code: a whole number, or 0 when it is left out.
     fn exit_code(&mut self, index: usize) -> Result<i32, OpError> {
         match self.take(index) {
@@ -363,6 +395,8 @@ async fn sha256_file(path: String) -> Result<Value, OpError> {
 }
 
 const CHUNK: usize = 1024 * 1024;
+
+const MAX_READ: f64 = 64.0 * 1024.0 * 1024.0;
 
 fn hash_reader(reader: &mut impl Read) -> Result<String, std::io::Error> {
     let mut hasher = Sha256::new();
@@ -601,9 +635,71 @@ async fn real_path(path: String) -> Result<Value, OpError> {
     Ok(Value::String(real.to_string_lossy().into_owned()))
 }
 
-/// One HTTP request with redirects followed. The whole body is buffered before JS sees
-/// it; streaming comes later, with a use for it.
+struct OpenOptions {
+    read: bool,
+    write: bool,
+    append: bool,
+    create: bool,
+    truncate: bool,
+    create_new: bool,
+}
+
+fn open_options(args: &mut Args) -> Result<OpenOptions, OpError> {
+    Ok(OpenOptions {
+        read: args.flag(1)?,
+        write: args.flag(2)?,
+        append: args.flag(3)?,
+        create: args.flag(4)?,
+        truncate: args.flag(5)?,
+        create_new: args.flag(6)?,
+    })
+}
+
+async fn open(
+    resources: Arc<Resources>,
+    path: String,
+    options: OpenOptions,
+) -> Result<Value, OpError> {
+    let file = tokio::fs::OpenOptions::new()
+        .read(options.read)
+        .write(options.write)
+        .append(options.append)
+        .create(options.create)
+        .truncate(options.truncate)
+        .create_new(options.create_new)
+        .open(&path)
+        .await
+        .map_err(|error| io_error(error, "open", &path))?;
+
+    Ok(Value::Number(resources.add(Resource::File(file)) as f64))
+}
+
+/// The next piece as bytes, or `null` at the end.
+async fn read(resources: Arc<Resources>, id: u64, size: usize) -> Result<Value, OpError> {
+    let piece = resources.read(id, size).await?;
+
+    Ok(piece.map_or(Value::Null, Value::Bytes))
+}
+
+async fn read_all(resources: Arc<Resources>, id: u64) -> Result<Value, OpError> {
+    resources.read_all(id).await.map(Value::Bytes)
+}
+
+async fn write(resources: Arc<Resources>, id: u64, bytes: Vec<u8>) -> Result<Value, OpError> {
+    resources.write(id, bytes).await?;
+
+    Ok(Value::Undefined)
+}
+
+/// Closing twice is fine: it answers whether this call closed it.
+async fn close(resources: Arc<Resources>, id: u64) -> Result<Value, OpError> {
+    Ok(Value::Bool(resources.close(id)))
+}
+
+/// One HTTP request with redirects followed. It answers once the headers are in; the body
+/// stays behind as a resource for JS to read in pieces or all at once.
 async fn fetch(
+    resources: Arc<Resources>,
     method: String,
     url: String,
     headers: Vec<(String, String)>,
@@ -636,17 +732,15 @@ async fn fetch(
             ])
         })
         .collect();
-    let body = response.bytes().await.map_err(failed)?;
+    let status_text = status.canonical_reason().unwrap_or_default().to_string();
+    let body = resources.add(Resource::Body(response));
 
     Ok(Value::Object(vec![
         ("status".into(), Value::Number(f64::from(status.as_u16()))),
-        (
-            "statusText".into(),
-            Value::String(status.canonical_reason().unwrap_or_default().to_string()),
-        ),
+        ("statusText".into(), Value::String(status_text)),
         ("url".into(), Value::String(final_url)),
         ("headers".into(), Value::Array(headers)),
-        ("body".into(), Value::Bytes(body.to_vec())),
+        ("body".into(), Value::Number(body as f64)),
     ]))
 }
 
@@ -668,7 +762,7 @@ fn client() -> Result<&'static reqwest::Client, OpError> {
     Ok(CLIENT.get_or_init(|| client))
 }
 
-fn fetch_error(error: &reqwest::Error, url: &str) -> OpError {
+pub(crate) fn fetch_error(error: &reqwest::Error, url: &str) -> OpError {
     let mut message = error.to_string();
     let mut source = std::error::Error::source(error);
     let mut io_kind = None;
@@ -699,7 +793,7 @@ fn fetch_error(error: &reqwest::Error, url: &str) -> OpError {
 }
 
 /// Node's error codes, so code written for Node checks `error.code` the same way.
-fn io_error(error: std::io::Error, action: &str, path: &str) -> OpError {
+pub(crate) fn io_error(error: std::io::Error, action: &str, path: &str) -> OpError {
     let code = match error.kind() {
         ErrorKind::NotFound => "ENOENT",
         ErrorKind::PermissionDenied => "EACCES",

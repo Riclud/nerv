@@ -57,12 +57,19 @@ show(await third)
 await new Promise((resolve) => setTimeout(resolve, 200))
 show(await (await fetch(`${base}/hung`)).text())
 
-// An abort that comes after the answer changes nothing.
+// An abort after the headers stops the reading of the body.
 const late = new AbortController()
 const answered = await fetch(`${base}/ok`, { signal: late.signal })
 
 late.abort()
-show([answered.status, await answered.text()])
+show([answered.status, named(await failure(answered.text()))])
+
+// Once the body is read, there is nothing left to stop.
+const finished = new AbortController()
+const read = await (await fetch(`${base}/ok`, { signal: finished.signal })).text()
+
+finished.abort()
+show(read)
 
 // The listener of a finished request is gone.
 const spent = new AbortController()

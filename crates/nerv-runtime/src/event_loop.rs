@@ -6,6 +6,7 @@
 
 use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeSet, HashMap};
+use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
@@ -14,6 +15,7 @@ use tokio::task::AbortHandle;
 use nerv_engine::{Completion, Engine, OpCall, OpError, Scheduler, ScriptError, Stop};
 
 use crate::ops;
+use crate::resources::Resources;
 
 #[derive(Default)]
 struct Timers {
@@ -54,6 +56,8 @@ pub struct EventLoop {
     finished: Receiver<Completion>,
     // Results known at once (a wrong op name) skip Tokio but still arrive as completions.
     ready: RefCell<Vec<Completion>>,
+    // Files and bodies left open between ops; what is still open closes with the loop.
+    resources: Arc<Resources>,
 }
 
 impl Default for EventLoop {
@@ -67,6 +71,7 @@ impl Default for EventLoop {
             done,
             finished,
             ready: RefCell::default(),
+            resources: Arc::default(),
         }
     }
 }
@@ -122,7 +127,7 @@ impl Scheduler for EventLoop {
     fn start_op(&self, call: OpCall) {
         let OpCall { id, name, args } = call;
 
-        let future = match ops::start(&name, args) {
+        let future = match ops::start(&self.resources, &name, args) {
             Ok(future) => future,
             Err(error) => {
                 self.pending.borrow_mut().insert(id, None);
