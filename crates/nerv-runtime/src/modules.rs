@@ -6,6 +6,7 @@ use std::path::{Component, Path, PathBuf};
 
 use nerv_engine::Modules;
 use oxc_sourcemap::SourceMap;
+use sha2::{Digest, Sha256};
 
 use crate::{commonjs, packages, typescript};
 
@@ -74,20 +75,59 @@ pub struct FileModules {
     expose_internals: bool,
     // CommonJS files, loaded as an ES module that imports the CommonJS loader.
     commonjs: RefCell<HashSet<String>>,
+    // Where compiled code is kept between runs; none when NERV_NO_CACHE=1 or there is no home.
+    cache: Option<PathBuf>,
 }
 
 impl FileModules {
     pub fn new() -> Self {
-        Self::default()
+        Self {
+            cache: cache_dir(),
+            ..Self::default()
+        }
     }
 
     /// Modules whose scripts may import `nerv:internal/*`, as nerv's own modules do.
     pub fn exposing_internals() -> Self {
         Self {
             expose_internals: true,
-            ..Self::default()
+            ..Self::new()
         }
     }
+
+    // A file named by the hash of what was compiled and by which nerv, so a changed file or
+    // another nerv never reads the wrong one.
+    fn cache_file(&self, name: &str, code: &str) -> Option<PathBuf> {
+        let dir = self.cache.as_ref()?;
+        let mut hasher = Sha256::new();
+
+        hasher.update(env!("CARGO_PKG_VERSION"));
+        hasher.update([0]);
+        hasher.update(name);
+        hasher.update([0]);
+        hasher.update(code);
+
+        let key: String = hasher
+            .finalize()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+
+        Some(dir.join(key))
+    }
+}
+
+/// `$XDG_CACHE_HOME/nerv/bytecode`, or `~/.cache/nerv/bytecode`.
+fn cache_dir() -> Option<PathBuf> {
+    if std::env::var_os("NERV_NO_CACHE").is_some_and(|value| value == "1") {
+        return None;
+    }
+
+    let base = std::env::var_os("XDG_CACHE_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache")))?;
+
+    Some(base.join("nerv").join("bytecode"))
 }
 
 impl Modules for FileModules {
@@ -178,6 +218,29 @@ impl Modules for FileModules {
             .insert(name.to_string(), compiled.map);
 
         Ok(compiled.code)
+    }
+
+    fn bytecode(&self, name: &str, code: &str) -> Option<Vec<u8>> {
+        std::fs::read(self.cache_file(name, code)?).ok()
+    }
+
+    fn keep_bytecode(&self, name: &str, code: &str, bytecode: &[u8]) {
+        let Some(file) = self.cache_file(name, code) else {
+            return;
+        };
+
+        // Written beside and renamed into place, so a run that reads it never sees half of it.
+        // A cache that cannot be written only means the next run parses again.
+        let partial = file.with_extension(format!("{}.part", std::process::id()));
+        let written = file
+            .parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|()| std::fs::write(&partial, bytecode))
+            .and_then(|()| std::fs::rename(&partial, &file));
+
+        if written.is_err() {
+            let _ = std::fs::remove_file(&partial);
+        }
     }
 
     fn original_position(&self, name: &str, line: u32, column: u32) -> Option<(u32, u32)> {

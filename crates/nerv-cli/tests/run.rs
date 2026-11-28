@@ -316,6 +316,74 @@ fn run_tree(name: &str, files: &[(&str, &str)]) -> (Output, PathBuf) {
 }
 
 #[test]
+fn a_big_script_is_compiled_once_and_runs_the_same_from_the_cache() {
+    let dir =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("bytecode-{}", std::process::id()));
+    let cache = dir.join("cache");
+    let mut big = String::from("exports.answer = function answer(n) { return n * 2 }\n");
+
+    for index in 0..4000 {
+        big.push_str(&format!(
+            "exports.f{index} = (x) => x + {index} // padding past the 64 KiB mark\n"
+        ));
+    }
+
+    big.push_str("exports.fail = () => { throw new Error(\"from line 4002\") }\n");
+
+    let main = r#"import big from "big"
+
+console.log(big.answer(21), String(big.answer), big.f3999(1))
+
+try {
+  big.fail()
+} catch (error) {
+  console.log(error.stack.split("\n")[0].trim().replace(/^.*node_modules/, "…"))
+}
+"#;
+
+    for (path, content) in [
+        ("main.js", main),
+        ("node_modules/big/index.js", big.as_str()),
+    ] {
+        let path = dir.join(path);
+
+        std::fs::create_dir_all(path.parent().unwrap()).expect("the directory is made");
+        std::fs::write(path, content).expect("the file is written");
+    }
+
+    let run = |extra: &[(&str, &str)]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_nerv"));
+
+        command
+            .args(["run", dir.join("main.js").to_str().unwrap()])
+            .env("XDG_CACHE_HOME", &cache);
+
+        for (name, value) in extra {
+            command.env(name, value);
+        }
+
+        command.output().expect("nerv starts")
+    };
+
+    let kept = || std::fs::read_dir(cache.join("nerv/bytecode")).map_or(0, |dir| dir.count());
+    let first = run(&[]);
+    let after_first = kept();
+    let second = run(&[]);
+    let uncached = run(&[("NERV_NO_CACHE", "1")]);
+    let after_all = kept();
+
+    std::fs::remove_dir_all(&dir).expect("the temp directory is removed");
+
+    let expected = "42 function answer(n) { return n * 2 } 4000\n…/big/index.js:4002:34)\n";
+
+    assert_eq!(first.status.code(), Some(0), "{}", text(&first.stderr));
+    assert_eq!(text(&first.stdout), expected);
+    assert_eq!(text(&second.stdout), expected);
+    assert_eq!(text(&uncached.stdout), expected);
+    assert_eq!((after_first, after_all), (1, 1));
+}
+
+#[test]
 fn commonjs_packages_are_required_and_imported() {
     let main = r#"import counter, { count, label } from "counter"
 import dual from "dual"

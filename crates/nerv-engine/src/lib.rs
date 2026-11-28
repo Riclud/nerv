@@ -65,6 +65,15 @@ pub trait Modules {
     /// Where a 1-based line and column of loaded code were in the module's own source,
     /// when the two differ (compiled TypeScript); stacks show the original place.
     fn original_position(&self, name: &str, line: u32, column: u32) -> Option<(u32, u32)>;
+
+    /// The engine's compiled form of `code`, kept from an earlier run, so a big file is not
+    /// parsed again. The engine checks that it can read it and compiles anew when not.
+    fn bytecode(&self, _name: &str, _code: &str) -> Option<Vec<u8>> {
+        None
+    }
+
+    /// Keeps the compiled form of `code` for the next run.
+    fn keep_bytecode(&self, _name: &str, _code: &str, _bytecode: &[u8]) {}
 }
 
 /// A value copied between JS and the runtime. Buffers shared without copying come later,
