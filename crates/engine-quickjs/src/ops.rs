@@ -432,7 +432,8 @@ mod tests {
         let mut engine = QuickJs::new(Embedding {
             output: Rc::new(move |stream, text| {
                 assert_eq!(stream, Stream::Out);
-                sink.borrow_mut().push(text.to_string());
+                sink.borrow_mut()
+                    .push(text.trim_end_matches('\n').to_string());
             }),
             modules: Rc::new(Script),
             scheduler: recorder.clone(),

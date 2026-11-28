@@ -189,6 +189,7 @@ impl SyncOps for Host {
             "process.env" => Ok(environment()),
             "process.cwd" => cwd(),
             "process.platform" => Ok(platform()),
+            "process.terminals" => Ok(terminals()),
             "os.parallelism" => Ok(Value::Number(
                 std::thread::available_parallelism().map_or(1, usize::from) as f64,
             )),
@@ -257,6 +258,17 @@ fn environment() -> Value {
             .map(|(key, value)| (key, Value::String(value)))
             .collect(),
     )
+}
+
+/// Whether stdin, stdout and stderr are terminals.
+fn terminals() -> Value {
+    use std::io::IsTerminal;
+
+    Value::Array(vec![
+        Value::Bool(std::io::stdin().is_terminal()),
+        Value::Bool(std::io::stdout().is_terminal()),
+        Value::Bool(std::io::stderr().is_terminal()),
+    ])
 }
 
 /// The system, the processor and the process id, named as Node names them.

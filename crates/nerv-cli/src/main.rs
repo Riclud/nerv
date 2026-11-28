@@ -63,14 +63,25 @@ fn modules() -> FileModules {
     FileModules::new()
 }
 
-/// Prints to stdout and stderr; a closed pipe (`nerv run x | head`) is not an error.
+/// Prints to stdout and stderr; a closed pipe (`nerv run x | head`) is not an error. Text
+/// without a newline (a progress line) is flushed at once, as it would wait for one.
 fn terminal() -> Output {
     Rc::new(|stream, text| {
         let _ = match stream {
-            Stream::Out => writeln!(std::io::stdout().lock(), "{text}"),
-            Stream::Err => writeln!(std::io::stderr().lock(), "{text}"),
+            Stream::Out => print_to(&mut std::io::stdout().lock(), text),
+            Stream::Err => print_to(&mut std::io::stderr().lock(), text),
         };
     })
+}
+
+fn print_to(out: &mut impl Write, text: &str) -> std::io::Result<()> {
+    out.write_all(text.as_bytes())?;
+
+    if text.ends_with('\n') {
+        return Ok(());
+    }
+
+    out.flush()
 }
 
 fn fail(error: &dyn std::fmt::Display) -> ExitCode {

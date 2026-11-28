@@ -19,6 +19,7 @@ const VERBOSE_DEPTH: usize = 4;
 
 struct InspectUserData {
     modules: Rc<dyn Modules>,
+    output: Output,
 }
 
 unsafe impl<'js> JsLifetime<'js> for InspectUserData {
@@ -36,6 +37,7 @@ const METHODS: [(&str, Stream); 5] = [
 pub fn install(ctx: &Ctx<'_>, output: Output, modules: Rc<dyn Modules>) -> Result<()> {
     ctx.store_userdata(InspectUserData {
         modules: modules.clone(),
+        output: output.clone(),
     })
     .map_err(|_| Exception::throw_internal(ctx, "console was installed twice"))?;
 
@@ -45,7 +47,10 @@ pub fn install(ctx: &Ctx<'_>, output: Output, modules: Rc<dyn Modules>) -> Resul
         let output = output.clone();
         let modules = modules.clone();
         let print = move |args: Rest<Value<'_>>| {
-            output(stream, &format_args(&args.0, modules.as_ref()));
+            let mut line = format_args(&args.0, modules.as_ref());
+
+            line.push('\n');
+            output(stream, &line);
         };
 
         console.set(name, Function::new(ctx.clone(), print)?.with_name(name)?)?;
@@ -60,6 +65,7 @@ impl ModuleDef for InspectModule {
     fn declare(declarations: &Declarations) -> Result<()> {
         declarations.declare("inspect")?;
         declarations.declare("format")?;
+        declarations.declare("write")?;
 
         Ok(())
     }
@@ -72,6 +78,10 @@ impl ModuleDef for InspectModule {
         exports.export(
             "format",
             Function::new(ctx.clone(), format_export)?.with_name("format")?,
+        )?;
+        exports.export(
+            "write",
+            Function::new(ctx.clone(), write_export)?.with_name("write")?,
         )?;
 
         Ok(())
@@ -106,6 +116,28 @@ fn depth_of(depth: Value<'_>) -> usize {
         Some(number) if number >= 0.0 => number.min(usize::MAX as f64) as usize,
         _ => DEFAULT_DEPTH,
     }
+}
+
+/// Prints text as it is to `"out"` or `"err"`: what `process.stdout.write` needs.
+fn write_export(ctx: Ctx<'_>, stream: String, text: String) -> Result<()> {
+    let data = ctx
+        .userdata::<InspectUserData>()
+        .ok_or_else(|| Exception::throw_internal(&ctx, "console is not installed"))?;
+
+    let stream = match stream.as_str() {
+        "out" => Stream::Out,
+        "err" => Stream::Err,
+        _ => {
+            return Err(Exception::throw_type(
+                &ctx,
+                "write goes to \"out\" or \"err\"",
+            ));
+        }
+    };
+
+    (data.output)(stream, &text);
+
+    Ok(())
 }
 
 /// What `console.log` would print for these arguments, as a string: Node's `util.format`.

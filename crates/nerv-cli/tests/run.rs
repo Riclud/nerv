@@ -649,6 +649,18 @@ fn node_fs_prints_what_node_prints() {
 }
 
 #[test]
+fn stdout_and_stderr_take_text_as_it_is() {
+    let output = run("write.js");
+
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert_eq!(
+        text(&output.stdout),
+        "aé\nline\ncboolean boolean 1 2\n|callback\n"
+    );
+    assert_eq!(text(&output.stderr), "err more\n");
+}
+
+#[test]
 fn an_unref_timer_fires_but_does_not_keep_the_program_alive() {
     let output = run_with_internals("timer-unref.js");
 

@@ -1,4 +1,4 @@
-import { args, cwd, env, execPath, exit, scriptPath } from "nerv:process"
+import { args, cwd, env, execPath, exit, scriptPath, stderr, stdout } from "nerv:process"
 import { opSync } from "nerv:internal/ops"
 
 // The global `process` of Node, for packages that read it (`process.env.NODE_ENV` above
@@ -22,6 +22,32 @@ const hrtime = (previous = undefined) => {
 
 hrtime.bigint = () => BigInt(Math.round(performance.now() * NS_PER_MS))
 
+// Node's writable stdout and stderr, as far as text goes: `write` with its callback, and
+// `isTTY`, which tools check before they print colours.
+const nodeStream = (stream, fd) => ({
+  fd,
+  isTTY: stream.isTerminal,
+  writable: true,
+  write(chunk, encoding = undefined, callback = undefined) {
+    const done = typeof encoding === "function" ? encoding : callback
+
+    stream.write(typeof chunk === "string" ? chunk : new TextDecoder().decode(chunk))
+
+    if (done) queueMicrotask(() => done(null))
+
+    return true
+  },
+  end(chunk = undefined) {
+    if (chunk !== undefined) this.write(chunk)
+  },
+  on() {
+    return this
+  },
+  once() {
+    return this
+  },
+})
+
 export const process = {
   env: { ...env },
   argv: [execPath, scriptPath, ...args],
@@ -39,5 +65,7 @@ export const process = {
   exit: (code = process.exitCode ?? 0) => exit(code),
   nextTick: (callback, ...rest) => queueMicrotask(() => callback(...rest)),
   hrtime,
+  stdout: nodeStream(stdout, 1),
+  stderr: nodeStream(stderr, 2),
   [Symbol.toStringTag]: "process",
 }

@@ -12,7 +12,8 @@ pub enum Stream {
     Err,
 }
 
-/// Receives every line a script prints; the runtime decides where it ends up.
+/// Receives what a script prints, as it is: a console line ends with its `\n`, and
+/// `process.stdout.write` passes text without one. The runtime decides where it ends up.
 pub type Output = Rc<dyn Fn(Stream, &str)>;
 
 /// A script failed: an uncaught exception, already rendered with its stack.
