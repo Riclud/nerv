@@ -1,4 +1,5 @@
-//! `console`, written in Rust: the engine formats values, the runtime's output prints them.
+//! `console`, written in Rust: the engine formats values (see `inspect`), the runtime's
+//! output prints them.
 
 use std::rc::Rc;
 
@@ -7,9 +8,14 @@ use rquickjs::function::Rest;
 use rquickjs::module::{Declarations, Exports, ModuleDef};
 use rquickjs::{Coerced, Ctx, Exception, Function, JsLifetime, Object, Result, Type, Value};
 
+use crate::inspect::{DEFAULT_DEPTH, inspect};
+
 /// The engine module that exports `inspect`, the console's formatter for scripts that
 /// build messages (the test runner).
 pub const INSPECT_MODULE: &str = "nerv:internal/inspect";
+
+/// `%o` shows more of an object than `%O` does.
+const VERBOSE_DEPTH: usize = 4;
 
 struct InspectUserData {
     modules: Rc<dyn Modules>,
@@ -60,7 +66,7 @@ impl ModuleDef for InspectModule {
     fn evaluate<'js>(ctx: &Ctx<'js>, exports: &Exports<'js>) -> Result<()> {
         exports.export(
             "inspect",
-            Function::new(ctx.clone(), inspect)?.with_name("inspect")?,
+            Function::new(ctx.clone(), inspect_export)?.with_name("inspect")?,
         )?;
 
         Ok(())
@@ -68,81 +74,174 @@ impl ModuleDef for InspectModule {
 }
 
 /// A value as `console.log` shows it, except that a string is quoted, so it reads as a value.
-fn inspect<'js>(ctx: Ctx<'js>, value: Value<'js>) -> Result<String> {
+fn inspect_export<'js>(ctx: Ctx<'js>, value: Value<'js>) -> Result<String> {
     let data = ctx
         .userdata::<InspectUserData>()
         .ok_or_else(|| Exception::throw_internal(&ctx, "console is not installed"))?;
 
-    if value.is_string() {
-        return Ok(format_object(&value));
-    }
-
-    Ok(format_value(&value, data.modules.as_ref()))
+    Ok(inspect(&value, DEFAULT_DEPTH, data.modules.as_ref()))
 }
 
 /// How an uncaught exception reads: an error with its stack, anything else marked as thrown.
 pub fn describe_uncaught(value: Value<'_>, modules: &dyn Modules) -> String {
     if value.is_error() {
-        return format_value(&value, modules);
+        return inspect(&value, DEFAULT_DEPTH, modules);
     }
 
-    format!("Uncaught {}", format_value(&value, modules))
+    format!("Uncaught {}", format_one(&value, modules))
 }
 
+/// One argument of `console.log`: a string as it is, anything else inspected.
+fn format_one(value: &Value<'_>, modules: &dyn Modules) -> String {
+    if let Some(text) = value.as_string().and_then(|text| text.to_string().ok()) {
+        return text;
+    }
+
+    inspect(value, DEFAULT_DEPTH, modules)
+}
+
+/// What `console.log(...args)` prints. A first string with `%` specifiers takes the
+/// arguments after it, as in Node; what is left over follows, separated by spaces.
 fn format_args(args: &[Value<'_>], modules: &dyn Modules) -> String {
-    let parts: Vec<String> = args
-        .iter()
-        .map(|value| format_value(value, modules))
-        .collect();
+    let Some((first, rest)) = args.split_first() else {
+        return String::new();
+    };
+
+    let mut used = 0;
+    let mut parts = Vec::new();
+
+    match first.as_string().and_then(|text| text.to_string().ok()) {
+        Some(text) if !rest.is_empty() && text.contains('%') => {
+            parts.push(substitute(&text, rest, &mut used, modules));
+        }
+        _ => parts.push(format_one(first, modules)),
+    }
+
+    for value in &rest[used..] {
+        parts.push(format_one(value, modules));
+    }
 
     parts.join(" ")
 }
 
-fn format_value(value: &Value<'_>, modules: &dyn Modules) -> String {
-    if let Some(object) = value.as_object().filter(|_| value.is_error()) {
-        return format_error(object, modules);
-    }
+/// Replaces `%s %d %i %f %j %o %O %c %%` in `text`, taking arguments from `rest` in order. A
+/// specifier with no argument left stays as written.
+fn substitute(text: &str, rest: &[Value<'_>], used: &mut usize, modules: &dyn Modules) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
 
-    match value.type_of() {
-        Type::Object | Type::Array => format_object(value),
-        Type::Function | Type::Constructor => "[Function]".to_string(),
-        Type::Symbol => "Symbol()".to_string(),
-        // ToString turns -0 into "0"; console shows the sign, as Node does.
-        Type::Float
-            if value
-                .as_float()
-                .is_some_and(|n| n == 0.0 && n.is_sign_negative()) =>
-        {
-            "-0".to_string()
+    while let Some(ch) = chars.next() {
+        let Some(&spec) = chars.peek().filter(|_| ch == '%') else {
+            out.push(ch);
+            continue;
+        };
+
+        if spec == '%' {
+            chars.next();
+            out.push('%');
+            continue;
         }
-        _ => to_js_string(value),
+
+        let Some(arg) = rest.get(*used).filter(|_| "sdifjoOc".contains(spec)) else {
+            out.push(ch);
+            continue;
+        };
+
+        chars.next();
+        *used += 1;
+        out.push_str(&specifier(spec, arg, modules));
+    }
+
+    out
+}
+
+fn specifier(spec: char, arg: &Value<'_>, modules: &dyn Modules) -> String {
+    match spec {
+        's' => as_string_spec(arg, modules),
+        'd' => numeric_spec(arg, "Number", modules),
+        'i' => numeric_spec(arg, "parseInt", modules),
+        'f' => numeric_spec(arg, "parseFloat", modules),
+        'j' => json_spec(arg),
+        'o' => inspect(arg, VERBOSE_DEPTH, modules),
+        'O' => inspect(arg, DEFAULT_DEPTH, modules),
+        _ => String::new(),
     }
 }
 
-// A first, plain rendering; a real inspector (depth, cycles, Map and Set) comes later.
-fn format_object(value: &Value<'_>) -> String {
-    let json = value.ctx().json_stringify(value.clone()).ok().flatten();
-
-    json.and_then(|text| text.to_string().ok())
-        .unwrap_or_else(|| to_js_string(value))
+/// `%s`: text as it is, objects without a toString of their own inspected shallowly.
+fn as_string_spec(arg: &Value<'_>, modules: &dyn Modules) -> String {
+    match arg.type_of() {
+        Type::String => to_js_string(arg),
+        Type::BigInt => format!("{}n", to_js_string(arg)),
+        Type::Int | Type::Float => inspect(arg, 0, modules),
+        Type::Symbol => inspect(arg, 0, modules),
+        Type::Object | Type::Array | Type::Function | Type::Constructor | Type::Exception => {
+            match has_own_to_string(arg) {
+                true => to_js_string(arg),
+                false => inspect(arg, 0, modules),
+            }
+        }
+        _ => to_js_string(arg),
+    }
 }
 
-// QuickJS keeps only the frames in `stack`; the name and message go on the first line.
-fn format_error(error: &Object<'_>, modules: &dyn Modules) -> String {
-    let name: String = error.get("name").unwrap_or_else(|_| "Error".to_string());
-    let message: String = error.get("message").unwrap_or_default();
-    let stack: String = error.get("stack").unwrap_or_default();
-    let head = if message.is_empty() {
-        name
-    } else {
-        format!("{name}: {message}")
+/// True when the object's `toString` was written in JS, not the built-in one.
+fn has_own_to_string(arg: &Value<'_>) -> bool {
+    let Some(object) = arg.as_object() else {
+        return false;
     };
 
-    if stack.is_empty() {
-        return head;
+    let Ok(method) = object.get::<_, Function>("toString") else {
+        return false;
+    };
+
+    let Ok(source) = method.get::<_, Function>("toString").and_then(|to_string| {
+        to_string.call::<_, String>((rquickjs::function::This(method.clone()),))
+    }) else {
+        return false;
+    };
+
+    !source.contains("[native code]")
+}
+
+/// `%d`, `%i` and `%f`: the argument through `Number`, `parseInt` or `parseFloat`.
+fn numeric_spec(arg: &Value<'_>, function: &str, modules: &dyn Modules) -> String {
+    let ctx = arg.ctx();
+
+    if arg.is_big_int() && function != "parseFloat" {
+        return format!("{}n", to_js_string(arg));
     }
 
-    format!("{head}\n{}", crate::stack::remap(stack.trim_end(), modules))
+    if arg.is_symbol() {
+        return "NaN".to_string();
+    }
+
+    let converted = ctx
+        .globals()
+        .get::<_, Function>(function)
+        .and_then(|convert| convert.call::<_, Value>((arg.clone(),)));
+
+    match converted {
+        Ok(number) => inspect(&number, 0, modules),
+        Err(_) => {
+            let _ = ctx.catch();
+
+            "NaN".to_string()
+        }
+    }
+}
+
+/// `%j`: JSON, with `[Circular]` where the value contains itself.
+fn json_spec(arg: &Value<'_>) -> String {
+    match arg.ctx().json_stringify(arg.clone()) {
+        Ok(Some(text)) => text.to_string().unwrap_or_default(),
+        Ok(None) => "undefined".to_string(),
+        Err(_) => {
+            let _ = arg.ctx().catch();
+
+            "[Circular]".to_string()
+        }
+    }
 }
 
 fn to_js_string(value: &Value<'_>) -> String {

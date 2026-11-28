@@ -2,6 +2,7 @@
 
 mod console;
 mod globals;
+mod inspect;
 mod modules;
 mod ops;
 mod rejections;

@@ -52,7 +52,7 @@ fn hello_prints_to_stdout_and_stderr() {
         text(&output.stdout),
         "hello from nerv\n\
          numbers 1 1.5 -0 NaN 9007199254740992\n\
-         values true null undefined [1,\"two\"] {\"three\":3}\n"
+         values true null undefined [ 1, 'two' ] { three: 3 }\n"
     );
     assert_eq!(text(&output.stderr), "to stderr\n");
 }
@@ -74,11 +74,21 @@ fn an_uncaught_error_prints_its_stack_and_exits_with_1() {
 }
 
 #[test]
+fn an_uncaught_error_shows_its_own_properties() {
+    let output = run("error-props.js");
+    let stderr = text(&output.stderr);
+
+    assert_eq!(output.status.code(), Some(1));
+    assert!(stderr.starts_with("Error: with a code\n"), "{stderr}");
+    assert!(stderr.ends_with("{\n  code: 'E_CODE'\n}\n"), "{stderr}");
+}
+
+#[test]
 fn a_thrown_value_that_is_not_an_error_is_marked_uncaught() {
     let output = run("throw-value.js");
 
     assert_eq!(output.status.code(), Some(1));
-    assert_eq!(text(&output.stderr), "Uncaught {\"code\":42}\n");
+    assert_eq!(text(&output.stderr), "Uncaught { code: 42 }\n");
 }
 
 #[test]
@@ -107,7 +117,7 @@ fn typescript_modules_import_each_other_by_relative_path() {
     let output = run("modules/main.ts");
 
     assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
-    assert_eq!(text(&output.stdout), "hello, nerv 42 {\"x\":0,\"y\":0}\n");
+    assert_eq!(text(&output.stdout), "hello, nerv 42 { x: 0, y: 0 }\n");
 }
 
 #[test]
@@ -266,7 +276,7 @@ fn process_gives_arguments_environment_and_exit() {
     assert_eq!(
         text(&output.stdout),
         format!(
-            "[\"7\",\"two words\"]\ntrue true\nset string undefined\n{}\nEINVAL\nexiting\n",
+            "[ '7', 'two words' ]\ntrue true\nset string undefined\n{}\nEINVAL\nexiting\n",
             dir.display()
         )
     );
@@ -317,6 +327,18 @@ fn sha256_matches_known_digests_and_sha256sum() {
              ENOENT\nEISDIR\nEINVAL\nTypeError\n"
         )
     );
+}
+
+// console.expected is what Node 26 prints for the same script; the one deliberate
+// difference is the first line of an error's stack, which the script fakes on both sides.
+#[test]
+fn console_formats_values_like_node() {
+    let output = run("console.js");
+    let expected =
+        std::fs::read_to_string(script("console.expected")).expect("the expected output");
+
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert_eq!(text(&output.stdout), expected);
 }
 
 #[test]
@@ -770,7 +792,7 @@ fn failing_and_skipped_tests_are_reported_and_fail_the_run() {
     );
     assert!(stdout.contains("\n    Error: boom\n"), "{stdout}");
     assert!(
-        stdout.contains("Expected: {\"a\":[1,{\"b\":3}]}\n    Received: {\"a\":[1,{\"b\":2}]}"),
+        stdout.contains("Expected: { a: [ 1, { b: 3 } ] }\n    Received: { a: [ 1, { b: 2 } ] }"),
         "{stdout}"
     );
     // Tests after a failure still run, and what they print comes before their line.

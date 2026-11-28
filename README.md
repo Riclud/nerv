@@ -36,6 +36,14 @@ console.log(await readDir("out/logs")) // [{ name, isFile, isDirectory, isSymlin
 `readText`, `readBytes`, `writeText`, `writeBytes`, `appendText`, `stat`, `lstat`,
 `readDir`, `mkdir`, `remove`, `rename`, `copyFile`, `exists`, `setTimes`, `realPath`.
 
+### `console`
+
+`log`, `info` and `debug` print to stdout, `warn` and `error` to stderr, formatted as Node
+does: `{ a: 1, b: 'x' }`, `[ 1, 2, 3 ]`, `Map(1) { 'a' => 1 }`, `[Function: name]`, class
+names, `<ref *1>` for cycles, `[Object]` below depth 2, long lines broken at about 80
+characters, and the `%s %d %i %f %j %o %O %c %%` specifiers. Strings are quoted only inside
+other values. `tests/js/console.expected` is what Node 26 prints for `tests/js/console.js`.
+
 ### `nerv:process`
 
 ```ts

@@ -24,7 +24,7 @@ test("toBe says what it expected and what it got", () => {
     "expect(received).toBe(2)\n\nExpected: 2\nReceived: 1",
   )
   expect(message(() => expect("x").not.toBe("x"))).toBe(
-    "expect(received).not.toBe(\"x\")\n\nExpected: not \"x\"\nReceived: \"x\"",
+    "expect(received).not.toBe('x')\n\nExpected: not 'x'\nReceived: 'x'",
   )
 })
 
@@ -105,6 +105,6 @@ test("toThrow checks the message", () => {
   expect(boom).not.toThrow("calm")
   expect(() => {}).not.toThrow()
   expect(message(() => expect(() => {}).toThrow())).toContain("the function did not throw")
-  expect(message(() => expect(boom).toThrow("calm"))).toContain("Expected: \"calm\"")
+  expect(message(() => expect(boom).toThrow("calm"))).toContain("Expected: 'calm'")
   expect(message(() => expect(5).toThrow())).toContain("must be a function")
 })
