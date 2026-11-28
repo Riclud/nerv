@@ -125,3 +125,8 @@ only
 % kept
 %% alone
 no specifiers { a: 1 } tail 3
+Tagged<2> [ Tagged<1> ] { a: { b: Tagged<0> } }
+{ wrapped: [ 1, 2 ] } { w: { wrapped: [ 1, 2 ] } } {
+  t: one
+  two
+}

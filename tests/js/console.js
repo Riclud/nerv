@@ -98,3 +98,26 @@ show("%", 1, "%x", 2, "%s")
 show("%%", "kept")
 show("%% alone")
 show("no specifiers", { a: 1 }, "tail", 3)
+
+const custom = Symbol.for("nodejs.util.inspect.custom")
+
+class Tagged {
+  [custom](depth) {
+    return `Tagged<${depth}>`
+  }
+}
+
+class Wrapped {
+  [custom]() {
+    return { wrapped: [1, 2] }
+  }
+}
+
+class Tall {
+  [custom]() {
+    return "one\ntwo"
+  }
+}
+
+console.log(new Tagged(), [new Tagged()], { a: { b: new Tagged() } })
+console.log(new Wrapped(), { w: new Wrapped() }, { t: new Tall() })

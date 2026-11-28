@@ -9,13 +9,15 @@
 //! more levels of objects; otherwise every entry gets its own line, indented by 2. An array
 //! of more than six short entries is first laid out in aligned columns. This matches Node 26
 //! on `tests/js/console.js`. Not done: splitting long strings over lines, `showHidden` (so
-//! `%o` is only deeper), `Symbol.toStringTag`, `util.inspect.custom` and Proxy details.
+//! `%o` is only deeper), `Symbol.toStringTag` and Proxy details. An object may take over its own text with a
+//! method under `Symbol.for("nodejs.util.inspect.custom")`, as in Node: it gets the depth left
+//! and an empty options object, and a string it returns is used as it is.
 
 use nerv_engine::Modules;
 use rquickjs::function::This;
 use rquickjs::object::Filter;
 use rquickjs::promise::PromiseState;
-use rquickjs::{ArrayBuffer, Coerced, Ctx, Function, Object, Result, Type, Value};
+use rquickjs::{ArrayBuffer, Coerced, Ctx, Function, Object, Result, Symbol, Type, Value};
 
 /// How deep nested objects are shown; below it they read `[Object]` or `[Array]`.
 pub const DEFAULT_DEPTH: usize = 2;
@@ -55,6 +57,7 @@ struct Tools<'js> {
     array_from: Function<'js>,
     source: Function<'js>,
     string: Function<'js>,
+    custom: Symbol<'js>,
 }
 
 impl<'js> Tools<'js> {
@@ -65,6 +68,8 @@ impl<'js> Tools<'js> {
         let array: Object = globals.get("Array")?;
         let function: Object = globals.get("Function")?;
         let function_proto: Object = function.get("prototype")?;
+        let symbol: Object = globals.get("Symbol")?;
+        let symbol_for: Function = symbol.get("for")?;
 
         Ok(Self {
             tag: object_proto.get("toString")?,
@@ -73,6 +78,7 @@ impl<'js> Tools<'js> {
             array_from: array.get("from")?,
             source: function_proto.get("toString")?,
             string: globals.get("String")?,
+            custom: symbol_for.call(("nodejs.util.inspect.custom",))?,
         })
     }
 }
@@ -177,6 +183,10 @@ impl<'a, 'js> Inspector<'a, 'js> {
     }
 
     fn object(&mut self, object: &Object<'js>, level: usize) -> Result<String> {
+        if let Some(text) = self.custom(object, level)? {
+            return Ok(text);
+        }
+
         let constructor = self.constructor_name(object)?;
         let kind = self.kind(object)?;
         let keys = self.keys(object, &kind)?;
@@ -212,6 +222,33 @@ impl<'a, 'js> Inspector<'a, 'js> {
         }
 
         Ok(self.join(parts, level + 1))
+    }
+
+    /// The text from the object's own `inspect.custom` method, when it has one. Anything but
+    /// a string is inspected in its place; the object itself would loop for ever.
+    fn custom(&mut self, object: &Object<'js>, level: usize) -> Result<Option<String>> {
+        let method: Value = object.get(self.tools.custom.clone())?;
+
+        let Some(method) = method.as_function() else {
+            return Ok(None);
+        };
+
+        let left = self.depth as f64 - level as f64;
+        let options = Object::new(self.ctx.clone())?;
+        let result: Value = method.call((This(object.clone()), left, options))?;
+
+        if result.as_object() == Some(object) {
+            return Ok(None);
+        }
+
+        let Some(text) = result.as_string() else {
+            return self.value(&result, level).map(Some);
+        };
+
+        // Lines after the first line up with the entries around the object.
+        let pad = " ".repeat(self.indentation);
+
+        Ok(Some(text.to_string()?.replace('\n', &format!("\n{pad}"))))
     }
 
     /// True when the object has no entries and no properties to show.
