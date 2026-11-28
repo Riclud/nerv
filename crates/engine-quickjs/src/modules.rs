@@ -96,7 +96,8 @@ impl Loader for HostLoader {
 }
 
 /// Declares a module with its `import.meta`: `url` (a file:// URL for files) and `main`,
-/// true only for the module nerv was asked to run.
+/// true only for the module nerv was asked to run; a file also has its `filename` and
+/// `dirname` (and Bun's `path`, `dir` and `file`).
 pub fn declare<'js>(
     ctx: &Ctx<'js>,
     name: &str,
@@ -108,6 +109,17 @@ pub fn declare<'js>(
 
     meta.set("url", url_of(name))?;
     meta.set("main", main)?;
+
+    // A file's path and folder, by Node's names and by Bun's.
+    if let Some((dir, file)) = name.strip_prefix('/').and_then(|_| name.rsplit_once('/')) {
+        let dir = if dir.is_empty() { "/" } else { dir };
+
+        meta.set("filename", name)?;
+        meta.set("dirname", dir)?;
+        meta.set("path", name)?;
+        meta.set("dir", dir)?;
+        meta.set("file", file)?;
+    }
 
     Ok(module)
 }
