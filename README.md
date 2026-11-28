@@ -205,7 +205,8 @@ no `catch` or `finally` sees it, and pending timers, ops and microtasks are drop
 runtime itself ends normally, so a host that runs scripts keeps running. Under `nerv test`,
 `exit` throws an `Error` instead and fails the test that called it.
 
-`stdout.write(text)` and `stderr.write(text)` print without adding a newline.
+`stdout.write(text)` and `stderr.write(text)` print without adding a newline, and `stdin`
+reads standard input: `for await (const piece of stdin)`, or `await stdin.text()`.
 
 Programs are started with `spawn` and run to their end with `spawnSync`:
 
