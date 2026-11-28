@@ -75,3 +75,55 @@ fn wrong_arguments_print_usage() {
     assert_eq!(output.status.code(), Some(2));
     assert_eq!(text(&output.stderr), "usage: nerv run <file>\n");
 }
+
+#[test]
+fn typescript_modules_import_each_other_by_relative_path() {
+    let output = run("modules/main.ts");
+
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert_eq!(text(&output.stdout), "hello, nerv 42 {\"x\":0,\"y\":0}\n");
+}
+
+#[test]
+fn a_typescript_stack_points_at_the_typescript_source() {
+    let output = run("ts-error.ts");
+    let stderr = text(&output.stderr);
+
+    assert_eq!(output.status.code(), Some(1));
+    assert!(stderr.starts_with("Error: no user given\n"), "{stderr}");
+    assert!(stderr.contains("at nameOf ("), "{stderr}");
+    assert!(stderr.contains("ts-error.ts:6:24)"), "{stderr}");
+    assert!(stderr.contains("ts-error.ts:12:"), "{stderr}");
+}
+
+#[test]
+fn a_typescript_syntax_error_shows_the_place() {
+    let output = run("ts-syntax.ts");
+    let stderr = text(&output.stderr);
+
+    assert_eq!(output.status.code(), Some(1));
+    assert!(stderr.contains("ts-syntax.ts:"), "{stderr}");
+    assert!(
+        stderr.contains("Expected `,` or `)` but found `=>`"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn a_missing_import_names_the_file() {
+    let output = run("missing-import.js");
+    let stderr = text(&output.stderr);
+
+    assert_eq!(output.status.code(), Some(1));
+    assert!(stderr.contains("cannot find module /"), "{stderr}");
+    assert!(stderr.contains("/tests/js/does-not-exist.js"), "{stderr}");
+}
+
+#[test]
+fn bare_imports_are_refused_for_now() {
+    let output = run("bare-import.js");
+    let stderr = text(&output.stderr);
+
+    assert_eq!(output.status.code(), Some(1));
+    assert!(stderr.contains("not 'left-pad'"), "{stderr}");
+}

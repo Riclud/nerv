@@ -1,0 +1,102 @@
+//! Modules from the file system: relative imports, TypeScript compiled on load.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::path::{Component, Path, PathBuf};
+
+use nerv_engine::Modules;
+use oxc_sourcemap::SourceMap;
+
+use crate::typescript;
+
+#[derive(Default)]
+pub struct FileModules {
+    // Source maps of compiled modules, kept to point stack frames back at the source.
+    maps: RefCell<HashMap<String, SourceMap<'static>>>,
+}
+
+impl FileModules {
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+impl Modules for FileModules {
+    fn resolve(&self, base: &str, specifier: &str) -> Result<String, String> {
+        if !is_path(specifier) {
+            return Err(format!(
+                "only relative and absolute paths can be imported for now, not '{specifier}'"
+            ));
+        }
+
+        let dir = Path::new(base).parent().unwrap_or(Path::new("/"));
+
+        find(&normalize(&dir.join(specifier))).map(|path| path.to_string_lossy().into_owned())
+    }
+
+    fn load(&self, name: &str) -> Result<String, String> {
+        let path = Path::new(name);
+        let source =
+            std::fs::read_to_string(path).map_err(|err| format!("cannot read {name}: {err}"))?;
+
+        if !typescript::is_typescript(path) {
+            return Ok(source);
+        }
+
+        let compiled = typescript::compile(path, &source)?;
+
+        self.maps
+            .borrow_mut()
+            .insert(name.to_string(), compiled.map);
+
+        Ok(compiled.code)
+    }
+
+    fn original_position(&self, name: &str, line: u32, column: u32) -> Option<(u32, u32)> {
+        let maps = self.maps.borrow();
+        let map = maps.get(name)?;
+        let table = map.generate_lookup_table();
+
+        // Source maps count from 0, stack frames from 1.
+        let token = map.lookup_token(&table, line.checked_sub(1)?, column.checked_sub(1)?)?;
+
+        Some((token.get_src_line() + 1, token.get_src_col() + 1))
+    }
+}
+
+fn is_path(specifier: &str) -> bool {
+    specifier.starts_with("./") || specifier.starts_with("../") || specifier.starts_with('/')
+}
+
+// Only for the path in messages and the lookup; canonicalize settles symlinks afterwards.
+fn normalize(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other),
+        }
+    }
+
+    out
+}
+
+/// The real path of a module file. TypeScript code imports its own files as `./x.js`, so
+/// a missing `.js` falls back to the `.ts` next to it.
+fn find(path: &Path) -> Result<PathBuf, String> {
+    if let Ok(found) = std::fs::canonicalize(path) {
+        return Ok(found);
+    }
+
+    let is_js = path.extension().is_some_and(|extension| extension == "js");
+
+    if is_js && let Ok(found) = std::fs::canonicalize(path.with_extension("ts")) {
+        return Ok(found);
+    }
+
+    Err(format!("cannot find module {}", path.display()))
+}

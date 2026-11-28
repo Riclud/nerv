@@ -1,6 +1,8 @@
 //! `console`, written in Rust: the engine formats values, the runtime's output prints them.
 
-use nerv_engine::{Output, Stream};
+use std::rc::Rc;
+
+use nerv_engine::{Modules, Output, Stream};
 use rquickjs::function::Rest;
 use rquickjs::{Coerced, Ctx, Function, Object, Result, Type, Value};
 
@@ -12,13 +14,14 @@ const METHODS: [(&str, Stream); 5] = [
     ("error", Stream::Err),
 ];
 
-pub fn install(ctx: &Ctx<'_>, output: Output) -> Result<()> {
+pub fn install(ctx: &Ctx<'_>, output: Output, modules: Rc<dyn Modules>) -> Result<()> {
     let console = Object::new(ctx.clone())?;
 
     for (name, stream) in METHODS {
         let output = output.clone();
+        let modules = modules.clone();
         let print = move |args: Rest<Value<'_>>| {
-            output(stream, &format_args(&args.0));
+            output(stream, &format_args(&args.0, modules.as_ref()));
         };
 
         console.set(name, Function::new(ctx.clone(), print)?.with_name(name)?)?;
@@ -28,23 +31,26 @@ pub fn install(ctx: &Ctx<'_>, output: Output) -> Result<()> {
 }
 
 /// How an uncaught exception reads: an error with its stack, anything else marked as thrown.
-pub fn describe_uncaught(value: Value<'_>) -> String {
+pub fn describe_uncaught(value: Value<'_>, modules: &dyn Modules) -> String {
     if value.is_error() {
-        return format_value(&value);
+        return format_value(&value, modules);
     }
 
-    format!("Uncaught {}", format_value(&value))
+    format!("Uncaught {}", format_value(&value, modules))
 }
 
-fn format_args(args: &[Value<'_>]) -> String {
-    let parts: Vec<String> = args.iter().map(format_value).collect();
+fn format_args(args: &[Value<'_>], modules: &dyn Modules) -> String {
+    let parts: Vec<String> = args
+        .iter()
+        .map(|value| format_value(value, modules))
+        .collect();
 
     parts.join(" ")
 }
 
-fn format_value(value: &Value<'_>) -> String {
+fn format_value(value: &Value<'_>, modules: &dyn Modules) -> String {
     if let Some(object) = value.as_object().filter(|_| value.is_error()) {
-        return format_error(object);
+        return format_error(object, modules);
     }
 
     match value.type_of() {
@@ -72,7 +78,7 @@ fn format_object(value: &Value<'_>) -> String {
 }
 
 // QuickJS keeps only the frames in `stack`; the name and message go on the first line.
-fn format_error(error: &Object<'_>) -> String {
+fn format_error(error: &Object<'_>, modules: &dyn Modules) -> String {
     let name: String = error.get("name").unwrap_or_else(|_| "Error".to_string());
     let message: String = error.get("message").unwrap_or_default();
     let stack: String = error.get("stack").unwrap_or_default();
@@ -86,7 +92,7 @@ fn format_error(error: &Object<'_>) -> String {
         return head;
     }
 
-    format!("{head}\n{}", stack.trim_end())
+    format!("{head}\n{}", crate::stack::remap(stack.trim_end(), modules))
 }
 
 fn to_js_string(value: &Value<'_>) -> String {

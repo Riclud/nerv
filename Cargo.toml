@@ -5,9 +5,12 @@ members = ["crates/nerv-cli", "crates/nerv-runtime", "crates/nerv-engine", "crat
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.98"
 
 [workspace.dependencies]
 nerv-engine = { path = "crates/nerv-engine" }
 nerv-runtime = { path = "crates/nerv-runtime" }
 engine-quickjs = { path = "crates/engine-quickjs" }
-rquickjs = "0.15"
+rquickjs = { version = "0.15", features = ["loader"] }
+oxc = { version = "0.160", features = ["transformer", "codegen", "semantic"] }
+oxc_sourcemap = "10"

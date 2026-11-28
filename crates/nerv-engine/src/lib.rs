@@ -36,8 +36,22 @@ impl fmt::Display for ScriptError {
 
 impl std::error::Error for ScriptError {}
 
+/// Where modules come from. The runtime owns it, so finding, reading and compiling files
+/// (TypeScript included) stays out of the engine.
+pub trait Modules {
+    /// The name of the module `specifier` points at, imported from the module `base`.
+    fn resolve(&self, base: &str, specifier: &str) -> Result<String, String>;
+
+    /// The JavaScript code of the module called `name`.
+    fn load(&self, name: &str) -> Result<String, String>;
+
+    /// Where a 1-based line and column of loaded code were in the module's own source,
+    /// when the two differ (compiled TypeScript); stacks show the original place.
+    fn original_position(&self, name: &str, line: u32, column: u32) -> Option<(u32, u32)>;
+}
+
 pub trait Engine {
-    /// Runs `source` as an ES module called `name` (a path, so stacks point at the file)
-    /// and returns once it has finished.
-    fn run_module(&mut self, name: &str, source: &str) -> Result<(), ScriptError>;
+    /// Loads the module called `name` through `Modules`, runs it and returns once it has
+    /// finished.
+    fn run_main(&mut self, name: &str) -> Result<(), ScriptError>;
 }

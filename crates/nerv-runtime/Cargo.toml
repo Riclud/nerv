@@ -3,6 +3,9 @@ name = "nerv-runtime"
 description = "nerv's runtime: the event loop, ops and the nerv:* modules"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 
 [dependencies]
 nerv-engine.workspace = true
+oxc.workspace = true
+oxc_sourcemap.workspace = true

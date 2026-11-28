@@ -5,6 +5,7 @@ use std::rc::Rc;
 
 use engine_quickjs::QuickJs;
 use nerv_engine::{Output, Stream};
+use nerv_runtime::FileModules;
 
 const USAGE: &str = "usage: nerv run <file>";
 
@@ -23,7 +24,7 @@ fn main() -> ExitCode {
 }
 
 fn run(file: &Path) -> ExitCode {
-    let mut engine = match QuickJs::new(terminal()) {
+    let mut engine = match QuickJs::new(terminal(), Rc::new(FileModules::new())) {
         Ok(engine) => engine,
         Err(error) => return fail(&error),
     };
