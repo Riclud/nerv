@@ -34,7 +34,9 @@ needs abstracting shows up once there is a second engine, not before.
 7. **Time and cancelling.** `performance.now`, `AbortController` and `AbortSignal.timeout`
    for `fetch` and timers.
 8. **Streams and buffers.** Bodies and files read in pieces; bytes cross between Rust and
-   JS without being copied.
+   JS without being copied. Done for the way into JS (files, bodies, `ReadableStream`);
+   bytes going out are still copied once, since the JS buffer can change while a Tokio
+   thread writes it.
 9. **Packages.** Bare imports from `node_modules` and `package.json`.
 
 From the first day:

@@ -36,6 +36,36 @@ console.log(await readDir("out/logs")) // [{ name, isFile, isDirectory, isSymlin
 `readText`, `readBytes`, `writeText`, `writeBytes`, `appendText`, `stat`, `lstat`,
 `readDir`, `mkdir`, `remove`, `rename`, `copyFile`, `exists`, `setTimes`, `realPath`.
 
+A file can also be opened and read or written a piece at a time:
+
+```ts
+import { create, open, readStream } from "nerv:fs"
+
+await using out = await create("out/log.txt") // closed when the block ends
+await out.write("one line\n")
+
+const file = await open("big.bin") // options: write, append, create, truncate, createNew
+const head = await file.read(16) // up to 16 bytes, or null at the end
+await file.close()
+
+for await (const piece of readStream("big.bin")) console.log(piece.length) // 64 KiB each
+```
+
+A handle has `read(size)`, `readAll()`, `write(textOrBytes)`, `close()` and `readable`, a
+stream of the rest of the file that closes it at the end. A handle that is collected without
+being closed is closed then.
+
+Bytes cross from Rust into JS without a copy: the `Uint8Array` is made over the buffer the
+runtime read into. Reading a 300 MB file whole peaks at about 300 MB, and streaming it at
+about 7 MB.
+
+### `ReadableStream`
+
+A global, as in the standard, for plain chunks: a source with `start`, `pull` and `cancel`,
+a queue with a high water mark, `getReader()`, `cancel()`, `locked`, `for await` and
+`ReadableStream.from(iterable)`. Byte streams with BYOB readers, `tee`, `pipeTo` and
+writable streams are not there yet.
+
 ### `console`
 
 `log`, `info` and `debug` print to stdout, `warn` and `error` to stderr, formatted as Node
@@ -139,8 +169,10 @@ const response = await fetch("https://example.com/api", {
 console.log(response.status, await response.json())
 ```
 
-Redirects are followed and the body is read whole before `fetch` resolves; there are no
-streams yet. A network failure rejects with `TypeError("fetch failed")` whose `cause` has
+Redirects are followed, and `fetch` resolves once the headers are in. The body waits in the
+runtime: `response.body` is a `ReadableStream` of the pieces as they arrive, and `text()`,
+`json()`, `bytes()` and `arrayBuffer()` read it whole in one go. A response nobody reads is
+let go when it is collected. A network failure rejects with `TypeError("fetch failed")` whose `cause` has
 the `code` (`ECONNREFUSED`, `ENOTFOUND`, ...).
 
 Pass `signal` to cancel a request or give it a time limit:
@@ -151,6 +183,5 @@ const response = await fetch(url, { signal: AbortSignal.timeout(5000) })
 
 Aborting rejects at once with `signal.reason` (a `DOMException` named `AbortError` or
 `TimeoutError` unless you gave another) and stops the request in the runtime, closing its
-connection; a signal that is already aborted rejects without a request. Once `fetch` has
-resolved the body is already in memory, so aborting later changes nothing (there are no
-streams to cut yet).
+connection; a signal that is already aborted rejects without a request. After `fetch` has
+resolved, aborting stops the reading of the body: a read that waits rejects with the reason.
