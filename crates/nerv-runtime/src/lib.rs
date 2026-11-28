@@ -9,6 +9,7 @@ mod ops;
 mod packages;
 mod resources;
 mod typescript;
+mod urls;
 
 use std::fmt;
 

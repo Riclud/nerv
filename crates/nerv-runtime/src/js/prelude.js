@@ -25,3 +25,5 @@ lazyGlobals("nerv:internal/node-process", ["process"])
 lazyGlobals("node:buffer", ["Buffer"])
 
 lazyGlobals("nerv:internal/crypto", ["crypto"])
+
+lazyGlobals("nerv:internal/url", ["URL", "URLSearchParams"])

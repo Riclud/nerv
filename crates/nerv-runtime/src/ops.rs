@@ -192,6 +192,17 @@ impl SyncOps for Host {
             "process.cwd" => cwd(),
             "process.platform" => Ok(platform()),
             "process.terminals" => Ok(terminals()),
+            "url.parse" => {
+                let input = args.string(0)?;
+
+                match args.take(1) {
+                    Value::String(base) => crate::urls::parse(&input, Some(&base)),
+                    _ => crate::urls::parse(&input, None),
+                }
+            }
+            "url.set" => crate::urls::set(&args.string(0)?, &args.string(1)?, &args.string(2)?),
+            "url.parseQuery" => Ok(crate::urls::parse_query(&args.string(0)?)),
+            "url.serializeQuery" => Ok(crate::urls::serialize_query(args.pairs(0)?)),
             "crypto.random" => crate::crypto::random(args.size(0)?),
             "crypto.hashStart" => self.hashes.start(&args.string(0)?, None),
             "crypto.hmacStart" => self

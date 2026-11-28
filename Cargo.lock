@@ -738,6 +738,7 @@ version = "0.1.0"
 name = "nerv-runtime"
 version = "0.1.0"
 dependencies = [
+ "form_urlencoded",
  "getrandom",
  "nerv-engine",
  "oxc",
@@ -748,6 +749,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "tokio",
+ "url",
 ]
 
 [[package]]
