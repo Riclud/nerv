@@ -386,6 +386,11 @@ export const mkdtemp = callback(promises.mkdtemp)
 export const chmod = callback(promises.chmod)
 
 // Deprecated in Node and kept there: the callback gets only a boolean.
+/** Watching for changes is not in nerv yet; it throws, which callers already allow for. */
+export const watch = (path) => {
+  throw Object.assign(new Error(`ENOSYS: nerv cannot watch files yet, watch '${toPath(path)}'`), { code: "ENOSYS", syscall: "watch" })
+}
+
 export const exists = (path, done) => {
   files.exists(toPath(path)).then(done, () => done(false))
 }
@@ -431,4 +436,5 @@ export default {
   mkdtemp,
   chmod,
   exists,
+  watch,
 }

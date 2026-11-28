@@ -1008,6 +1008,16 @@ fn standard_input_flows_as_node_s_events() {
 }
 
 #[test]
+fn child_process_and_process_events_print_what_node_prints() {
+    let output = run("node-child-process.js");
+    let expected = std::fs::read_to_string(script("node-child-process.expected"))
+        .expect("the expected output");
+
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert_eq!(text(&output.stdout), expected);
+}
+
+#[test]
 fn a_body_over_the_limit_is_refused_even_when_its_size_is_not_said() {
     let mut child = Command::new(env!("CARGO_BIN_EXE_nerv"))
         .args(["run", script("http-limit.js").to_str().unwrap()])

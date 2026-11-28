@@ -49,6 +49,10 @@ const BUILTINS: &[(&str, &str)] = &[
         include_str!("js/node/assert-strict.js"),
     ),
     ("node:v8", include_str!("js/node/v8.js")),
+    (
+        "node:child_process",
+        include_str!("js/node/child_process.js"),
+    ),
     ("nerv:internal/crypto", include_str!("js/crypto.js")),
     ("nerv:internal/url", include_str!("js/url.js")),
     ("nerv:internal/clone", include_str!("js/clone.js")),
