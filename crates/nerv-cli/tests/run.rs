@@ -1028,6 +1028,26 @@ fn standard_input_flows_as_node_s_events() {
 }
 
 #[test]
+fn a_text_import_gives_the_file_as_a_string() {
+    let output = run("import-text.js");
+    let expected =
+        std::fs::read_to_string(script("import-text.expected")).expect("the expected output");
+
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert_eq!(text(&output.stdout), expected);
+}
+
+#[test]
+fn a_bun_import_gives_the_members_of_the_global() {
+    let output = run("bun-module.js");
+    let expected =
+        std::fs::read_to_string(script("bun-module.expected")).expect("the expected output");
+
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert_eq!(text(&output.stdout), expected);
+}
+
+#[test]
 fn child_process_and_process_events_print_what_node_prints() {
     let output = run("node-child-process.js");
     let expected = std::fs::read_to_string(script("node-child-process.expected"))

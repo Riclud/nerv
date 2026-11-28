@@ -60,8 +60,23 @@ impl Loader for HostLoader {
         &mut self,
         ctx: &Ctx<'js>,
         name: &str,
-        _attributes: Option<ImportAttributes<'js>>,
+        attributes: Option<ImportAttributes<'js>>,
     ) -> Result<Module<'js, Declared>> {
+        // `with { type: "text" }` is Bun's: the file's text is the default export.
+        if attributes.is_some_and(|attributes| {
+            attributes.get_type().ok().flatten().as_deref() == Some("text")
+        }) {
+            let text = std::fs::read_to_string(name).map_err(|err| {
+                Error::new_loading_message(name, format!("cannot read {name}: {err}"))
+            })?;
+            let text = rquickjs::String::from_str(ctx.clone(), &text)?;
+            let quoted: String = ctx
+                .json_stringify(text)?
+                .map_or(Ok(String::new()), |text| text.to_string())?;
+
+            return declare(ctx, name, format!("export default {quoted};\n"), false);
+        }
+
         if name == crate::ops::MODULE {
             return Module::declare_def::<crate::ops::OpsModule, _>(ctx.clone(), name);
         }
