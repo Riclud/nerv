@@ -286,3 +286,8 @@ export const Bun = {
   sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms instanceof Date ? ms - Date.now() : ms)),
   nanoseconds: () => Math.round(performance.now() * 1e6),
 }
+
+// `import { spawnSync } from "bun"` gives the same members as the global.
+export const { version, revision, argv, main, file, sleep, nanoseconds } = Bun
+export { write, spawn, spawnSync, serve, CryptoHasher }
+export default Bun

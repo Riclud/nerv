@@ -317,6 +317,7 @@ pub(crate) fn bun_builtin(specifier: &str) -> Option<&'static str> {
     match specifier {
         "bun:sqlite" => Some("nerv:sqlite"),
         "bun:test" => Some("nerv:test"),
+        "bun" => Some("nerv:internal/bun"),
         _ => None,
     }
 }
