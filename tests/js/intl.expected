@@ -1,0 +1,12 @@
+["10","9","еда","ёж","Ёлка","Смешное","a10","a9","Äpfel","apple","resume","Resume","résumé","TikTok","zebra"]
+["10","9","еда","ёж","Ёлка","Смешное","a10","a9","Äpfel","apple","resume","Resume","résumé","TikTok","zebra"]
+["10","9","a10","a9","Äpfel","apple","resume","Resume","résumé","TikTok","zebra","еда","ёж","Ёлка","Смешное"]
+["9","10","a9","a10","Äpfel","apple","resume","Resume","résumé","TikTok","zebra","еда","ёж","Ёлка","Смешное"]
+"aAbBcC"
+[[0,0,0],[0,0,0],[0,0,0]]
+[[0,0,-1],[0,0,-1],[1,1,0]]
+[[0,-1,0],[1,0,1],[0,-1,0]]
+["a-b","ab","a b"]
+-1
+"variant"
+"RangeError"
