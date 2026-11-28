@@ -1,0 +1,370 @@
+import { opSync } from "nerv:internal/ops"
+import * as files from "nerv:fs"
+import { Buffer } from "node:buffer"
+import { dirname, resolve } from "node:path"
+
+// Node's fs over nerv's file calls, in its three styles: `readFileSync` blocks as it does
+// in Node, `fs.promises` and the callbacks go through the event loop. Streams and watching
+// are not here yet.
+
+const toPath = (path) => {
+  if (typeof path === "string") return path
+
+  if (path instanceof Uint8Array) return Buffer.from(path).toString()
+
+  if (typeof path?.href === "string" && path.protocol === "file:") return decodeURIComponent(path.pathname)
+
+  throw Object.assign(new TypeError('The "path" argument must be of type string or an instance of Buffer or URL'), {
+    code: "ERR_INVALID_ARG_TYPE",
+  })
+}
+
+const encodingOf = (options) => {
+  if (typeof options === "string") return options
+
+  return options?.encoding ?? null
+}
+
+// What both readFile styles give: a string in the encoding, or a Buffer over the bytes read.
+const decoded = (bytes, encoding) => {
+  const buffer = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+
+  return encoding ? buffer.toString(encoding) : buffer
+}
+
+// The op and arguments of a write: text goes over as UTF-8, everything else as bytes.
+const writeCall = (data, options, append) => {
+  const encoding = encodingOf(options) ?? "utf8"
+
+  if (typeof data === "string" && (encoding === "utf8" || encoding === "utf-8") && !append) {
+    return ["fs.writeText", data]
+  }
+
+  const bytes = typeof data === "string" ? Buffer.from(data, encoding) : data
+
+  if (!(bytes instanceof Uint8Array)) {
+    throw Object.assign(new TypeError('The "data" argument must be of type string or an instance of Buffer, TypedArray, or DataView'), {
+      code: "ERR_INVALID_ARG_TYPE",
+    })
+  }
+
+  return [append ? "fs.appendText" : "fs.writeBytes", bytes]
+}
+
+export class Stats {
+  #kind
+
+  constructor(raw) {
+    this.#kind = raw
+    this.dev = 0
+    this.ino = 0
+    this.mode = raw.mode
+    this.nlink = 1
+    this.uid = 0
+    this.gid = 0
+    this.size = raw.size
+    this.blksize = 4096
+    this.blocks = Math.ceil(raw.size / 512)
+    this.atimeMs = raw.atimeMs
+    this.mtimeMs = raw.mtimeMs
+    // nerv does not read ctime; the last change is at least the last write.
+    this.ctimeMs = raw.mtimeMs
+    this.birthtimeMs = raw.birthtimeMs ?? raw.mtimeMs
+    this.atime = new Date(this.atimeMs)
+    this.mtime = new Date(this.mtimeMs)
+    this.ctime = new Date(this.ctimeMs)
+    this.birthtime = new Date(this.birthtimeMs)
+  }
+
+  isFile() {
+    return this.#kind.isFile
+  }
+
+  isDirectory() {
+    return this.#kind.isDirectory
+  }
+
+  isSymbolicLink() {
+    return this.#kind.isSymlink
+  }
+
+  isFIFO() {
+    return !this.#kind.isFile && !this.#kind.isDirectory && !this.#kind.isSymlink
+  }
+
+  isSocket() {
+    return false
+  }
+
+  isBlockDevice() {
+    return false
+  }
+
+  isCharacterDevice() {
+    return false
+  }
+}
+
+export class Dirent {
+  #entry
+
+  constructor(entry, parentPath) {
+    this.#entry = entry
+    this.name = entry.name
+    this.parentPath = parentPath
+    this.path = parentPath
+  }
+
+  isFile() {
+    return this.#entry.isFile
+  }
+
+  isDirectory() {
+    return this.#entry.isDirectory
+  }
+
+  isSymbolicLink() {
+    return this.#entry.isSymlink
+  }
+}
+
+const entries = (raw, path, options) => {
+  if (options?.withFileTypes) return raw.map((entry) => new Dirent(entry, path))
+
+  return raw.map((entry) => entry.name)
+}
+
+// The topmost directory a recursive mkdir will make, which Node gives back; undefined when
+// the directory is there already.
+const firstMissing = (path, exists) => {
+  let first
+
+  for (let dir = resolve(path); !exists(dir); dir = dirname(dir)) {
+    first = dir
+
+    if (dir === "/") break
+  }
+
+  return first
+}
+
+const missing = (error) => error?.code === "ENOENT" || error?.code === "ENOTDIR"
+
+export const constants = { F_OK: 0, R_OK: 4, W_OK: 2, X_OK: 1, COPYFILE_EXCL: 1 }
+
+// The `*Sync` functions: each one is a single file call answered at once.
+
+export const readFileSync = (path, options = undefined) => {
+  const encoding = encodingOf(options)
+
+  if (encoding === "utf8" || encoding === "utf-8") return opSync("fs.readText", toPath(path))
+
+  return decoded(opSync("fs.readBytes", toPath(path)), encoding)
+}
+
+export const writeFileSync = (path, data, options = undefined) => {
+  const [op, payload] = writeCall(data, options, false)
+
+  opSync(op, toPath(path), payload)
+}
+
+export const appendFileSync = (path, data, options = undefined) => {
+  const [op, payload] = writeCall(data, options, true)
+
+  opSync(op, toPath(path), payload)
+}
+
+export const existsSync = (path) => {
+  try {
+    return opSync("fs.exists", toPath(path))
+  } catch {
+    // A path that is not even a path does not exist; Node answers false too.
+    return false
+  }
+}
+
+const statWith = (op) => (path, options = undefined) => {
+  try {
+    return new Stats(opSync(op, toPath(path)))
+  } catch (error) {
+    if (options?.throwIfNoEntry === false && missing(error)) return undefined
+
+    throw error
+  }
+}
+
+export const statSync = statWith("fs.stat")
+
+export const lstatSync = statWith("fs.lstat")
+
+export const readdirSync = (path, options = undefined) => {
+  return entries(opSync("fs.readDir", toPath(path)), toPath(path), options)
+}
+
+export const mkdirSync = (path, options = undefined) => {
+  const recursive = typeof options === "object" && Boolean(options?.recursive)
+  const first = recursive ? firstMissing(toPath(path), existsSync) : undefined
+
+  opSync("fs.mkdir", toPath(path), recursive)
+
+  return first
+}
+
+export const rmSync = (path, options = undefined) => {
+  try {
+    opSync("fs.remove", toPath(path), Boolean(options?.recursive))
+  } catch (error) {
+    if (options?.force && missing(error)) return
+
+    throw error
+  }
+}
+
+export const unlinkSync = (path) => opSync("fs.remove", toPath(path), false)
+
+export const rmdirSync = (path, options = undefined) => opSync("fs.remove", toPath(path), Boolean(options?.recursive))
+
+export const renameSync = (from, to) => opSync("fs.rename", toPath(from), toPath(to))
+
+export const copyFileSync = (from, to) => opSync("fs.copyFile", toPath(from), toPath(to))
+
+export const realpathSync = (path) => opSync("fs.realPath", toPath(path))
+
+realpathSync.native = realpathSync
+
+const milliseconds = (time) => (time instanceof Date ? time.getTime() : Number(time) * 1000)
+
+export const utimesSync = (path, atime, mtime) => {
+  opSync("fs.setTimes", toPath(path), milliseconds(atime), milliseconds(mtime))
+}
+
+export const accessSync = (path, _mode = constants.F_OK) => {
+  // Being there is all nerv checks; the rights come with the call that uses the file.
+  opSync("fs.stat", toPath(path))
+}
+
+// The promise style, as `fs.promises` and `node:fs/promises`.
+
+export const promises = {
+  readFile: async (path, options = undefined) => {
+    const encoding = encodingOf(options)
+
+    if (encoding === "utf8" || encoding === "utf-8") return files.readText(toPath(path))
+
+    return decoded(await files.readBytes(toPath(path)), encoding)
+  },
+  writeFile: async (path, data, options = undefined) => {
+    const [op, payload] = writeCall(data, options, false)
+
+    await (op === "fs.writeText" ? files.writeText(toPath(path), payload) : files.writeBytes(toPath(path), payload))
+  },
+  appendFile: async (path, data, options = undefined) => {
+    const [, payload] = writeCall(data, options, true)
+
+    await files.appendText(toPath(path), payload)
+  },
+  stat: async (path) => new Stats(await files.stat(toPath(path))),
+  lstat: async (path) => new Stats(await files.lstat(toPath(path))),
+  readdir: async (path, options = undefined) => entries(await files.readDir(toPath(path)), toPath(path), options),
+  mkdir: async (path, options = undefined) => {
+    const recursive = typeof options === "object" && Boolean(options?.recursive)
+    const first = recursive ? firstMissing(toPath(path), existsSync) : undefined
+
+    await files.mkdir(toPath(path), { recursive })
+
+    return first
+  },
+  rm: async (path, options = undefined) => {
+    try {
+      await files.remove(toPath(path), { recursive: Boolean(options?.recursive) })
+    } catch (error) {
+      if (options?.force && missing(error)) return
+
+      throw error
+    }
+  },
+  unlink: (path) => files.remove(toPath(path)),
+  rmdir: (path, options = undefined) => files.remove(toPath(path), { recursive: Boolean(options?.recursive) }),
+  rename: (from, to) => files.rename(toPath(from), toPath(to)),
+  copyFile: (from, to) => files.copyFile(toPath(from), toPath(to)),
+  realpath: (path) => files.realPath(toPath(path)),
+  utimes: (path, atime, mtime) => files.setTimes(toPath(path), milliseconds(atime), milliseconds(mtime)),
+  access: async (path) => {
+    await files.stat(toPath(path))
+  },
+  constants,
+}
+
+// The callback style: the promise one, answered through a callback.
+const callback = (call) => (...args) => {
+  const done = args.pop()
+
+  if (typeof done !== "function") {
+    throw Object.assign(new TypeError('The "cb" argument must be of type function'), { code: "ERR_INVALID_ARG_TYPE" })
+  }
+
+  call(...args).then(
+    (value) => done(null, value),
+    (error) => done(error),
+  )
+}
+
+export const readFile = callback(promises.readFile)
+export const writeFile = callback(promises.writeFile)
+export const appendFile = callback(promises.appendFile)
+export const stat = callback(promises.stat)
+export const lstat = callback(promises.lstat)
+export const readdir = callback(promises.readdir)
+export const mkdir = callback(promises.mkdir)
+export const rm = callback(promises.rm)
+export const unlink = callback(promises.unlink)
+export const rmdir = callback(promises.rmdir)
+export const rename = callback(promises.rename)
+export const copyFile = callback(promises.copyFile)
+export const realpath = callback(promises.realpath)
+export const utimes = callback(promises.utimes)
+export const access = callback(promises.access)
+
+// Deprecated in Node and kept there: the callback gets only a boolean.
+export const exists = (path, done) => {
+  files.exists(toPath(path)).then(done, () => done(false))
+}
+
+export default {
+  constants,
+  Stats,
+  Dirent,
+  readFileSync,
+  writeFileSync,
+  appendFileSync,
+  existsSync,
+  statSync,
+  lstatSync,
+  readdirSync,
+  mkdirSync,
+  rmSync,
+  unlinkSync,
+  rmdirSync,
+  renameSync,
+  copyFileSync,
+  realpathSync,
+  utimesSync,
+  accessSync,
+  promises,
+  readFile,
+  writeFile,
+  appendFile,
+  stat,
+  lstat,
+  readdir,
+  mkdir,
+  rm,
+  unlink,
+  rmdir,
+  rename,
+  copyFile,
+  realpath,
+  utimes,
+  access,
+  exists,
+}

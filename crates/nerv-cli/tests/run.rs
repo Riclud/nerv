@@ -193,7 +193,7 @@ const failure = async (specifier) => {
 
 console.log(await failure("@scope/tools/hidden"))
 console.log(await failure("missing-package"))
-console.log(await failure("node:fs"))
+console.log(await failure("node:http"))
 console.log(await failure("escapes"))
 "#,
         ),
@@ -276,7 +276,7 @@ console.log(await failure("escapes"))
         "plain+dep+a+b 3 8 module field index.js typescript\n\
          './hidden' is not exported by package '@scope/tools' (see its package.json)\n\
          cannot find package 'missing-package' in node_modules above DIR\n\
-         Node's module 'node:fs' is not here yet; nerv has its own: nerv:fs, nerv:process, \
+         Node's module 'node:http' is not here yet; nerv has its own: nerv:fs, nerv:process, \
          nerv:hash\n\
          package 'escapes' points outside itself: ../dep/index.js\n"
             .replace("DIR", &real_dir.to_string_lossy())
@@ -374,7 +374,7 @@ try {
             "node_modules/failing/index.js",
             "const attempt = (f) => { try { f(); return \"no error\" } catch (e) { return [e.code, e.message.replace(/ from .*: /, \": \")].join(\" \") } }\n\
              exports.failures = [\n\
-               attempt(() => require(\"fs\")),\n\
+               attempt(() => require(\"http\")),\n\
                attempt(() => require(\"node:cluster\")),\n\
                attempt(() => require(\"./tla.mjs\")),\n\
                attempt(() => require(\"./missing\")),\n\
@@ -416,7 +416,7 @@ try {
             "11 12 from json true\n\
              esm side outer inner outer [ 1, 2 ]\n\
              object true 2 true\n\
-             MODULE_NOT_FOUND cannot require 'fs': Node's module 'fs' is not here yet\n\
+             MODULE_NOT_FOUND cannot require 'http': Node's module 'http' is not here yet\n\
              MODULE_NOT_FOUND cannot require 'node:cluster': Node's module 'cluster' is not here yet\n\
              ERR_REQUIRE_ASYNC_MODULE {failing}/tla.mjs uses top-level await, so it cannot be loaded at once\n\
              MODULE_NOT_FOUND cannot require './missing': cannot find module {failing}/missing\n\
@@ -633,6 +633,16 @@ fn buffer_prints_what_node_prints() {
     let output = run("node-buffer.js");
     let expected =
         std::fs::read_to_string(script("node-buffer.expected")).expect("the expected output");
+
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert_eq!(text(&output.stdout), expected);
+}
+
+#[test]
+fn node_fs_prints_what_node_prints() {
+    let output = run_in_temp_dir("node-fs.js", |_| {});
+    let expected =
+        std::fs::read_to_string(script("node-fs.expected")).expect("the expected output");
 
     assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
     assert_eq!(text(&output.stdout), expected);
