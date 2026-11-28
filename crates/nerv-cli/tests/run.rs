@@ -721,6 +721,45 @@ fn a_server_answers_fetch_and_stops() {
 }
 
 #[test]
+fn sqlite_answers_in_bun_s_shape() {
+    let output = run_in_temp_dir("sqlite.js", |_| {});
+
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert_eq!(
+        text(&output.stdout),
+        r#"true
+{"changes":1,"lastInsertRowid":1}
+{"changes":1,"lastInsertRowid":2}
+{"changes":1,"lastInsertRowid":3}
+{"changes":1,"lastInsertRowid":4}
+true
+[{"id":1,"name":"a.txt","size":10,"score":1.5},{"id":2,"name":"b.txt","size":20,"score":null},{"id":3,"name":"c.txt","size":30,"score":null},{"id":4,"name":"d.txt","size":1,"score":null}]
+[["b.txt"],["c.txt"]]
+{"id":1,"name":"a.txt","size":10,"score":1.5,"data":{"0":1,"1":2}}
+null
+{"n":4,"total":61}
+["id","name"]
+["a.txt","b.txt"]
+[true,[1,2]]
+{"big":9007199254740991,"real":1.25,"text":"é","empty":null}
+["SQLiteError","SQLITE_CONSTRAINT",true]
+["SQLiteError","SQLITE_ERROR",true]
+["SQLiteError","ERR_SQLITE_PARAMS",true]
+["TypeError",null,false]
+[2,false]
+["Error",null,false]
+true
+["kept","t1","t2"]
+{"v":"world"}
+["SQLiteError","SQLITE_READONLY",true]
+["SQLiteError","ERR_SQLITE_CLOSED",true]
+["SQLiteError","SQLITE_CANTOPEN",true]
+["SQLiteError","SQLITE_CANTOPEN",true]
+"#
+    );
+}
+
+#[test]
 fn an_unref_timer_fires_but_does_not_keep_the_program_alive() {
     let output = run_with_internals("timer-unref.js");
 

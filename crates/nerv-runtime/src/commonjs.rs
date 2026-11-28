@@ -325,6 +325,10 @@ pub fn resolve(from: &Path, specifier: &str) -> Result<(PathBuf, Kind), String> 
         return Ok((PathBuf::from(specifier), Kind::Builtin));
     }
 
+    if specifier == "bun:sqlite" {
+        return Ok((PathBuf::from("nerv:sqlite"), Kind::Builtin));
+    }
+
     if let Some(name) = crate::modules::node_builtin(specifier) {
         return Ok((PathBuf::from(name), Kind::Builtin));
     }

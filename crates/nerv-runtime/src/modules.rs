@@ -17,6 +17,7 @@ const BUILTINS: &[(&str, &str)] = &[
     ("nerv:process", include_str!("js/process.js")),
     ("nerv:fetch", include_str!("js/fetch-public.js")),
     ("nerv:http", include_str!("js/http.js")),
+    ("nerv:sqlite", include_str!("js/sqlite.js")),
     ("nerv:internal/fetch", include_str!("js/fetch.js")),
     (
         "nerv:internal/performance",
@@ -105,6 +106,11 @@ impl Modules for FileModules {
 
         if let Some(name) = node_builtin(specifier) {
             return Ok(name);
+        }
+
+        // Code written for Bun imports its SQLite by Bun's name; nerv's has the same shape.
+        if specifier == "bun:sqlite" {
+            return Ok("nerv:sqlite".to_string());
         }
 
         if specifier.starts_with("node:") {

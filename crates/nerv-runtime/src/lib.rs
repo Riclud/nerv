@@ -9,6 +9,7 @@ mod modules;
 mod ops;
 mod packages;
 mod resources;
+mod sqlite;
 mod typescript;
 mod urls;
 

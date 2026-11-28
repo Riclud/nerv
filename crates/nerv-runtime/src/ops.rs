@@ -92,6 +92,7 @@ pub struct Host {
     // Under `nerv test`, `exit` throws: one test must not end the run of all of them.
     testing: bool,
     hashes: crate::crypto::Hashes,
+    databases: crate::sqlite::Databases,
 }
 
 /// How far the tests of a file got, as `nerv:test` reported it. The runner keeps it here,
@@ -128,6 +129,7 @@ impl Host {
             time_origin: millis(SystemTime::now()),
             testing: false,
             hashes: crate::crypto::Hashes::default(),
+            databases: crate::sqlite::Databases::default(),
         })
     }
 
@@ -211,6 +213,23 @@ impl SyncOps for Host {
             "process.cwd" => cwd(),
             "process.platform" => Ok(platform()),
             "process.terminals" => Ok(terminals()),
+            "sqlite.open" => self
+                .databases
+                .open(&args.string(0)?, args.flag(1)?, args.flag(2)?),
+            "sqlite.close" => Ok(self.databases.close(args.id(0)?)),
+            "sqlite.exec" => self.databases.exec(args.id(0)?, &args.string(1)?),
+            "sqlite.prepare" => self.databases.prepare(args.id(0)?, &args.string(1)?),
+            "sqlite.run" => self
+                .databases
+                .run(args.id(0)?, &args.string(1)?, args.take(2)),
+            "sqlite.query" => {
+                let id = args.id(0)?;
+                let sql = args.string(1)?;
+                let params = args.take(2);
+
+                self.databases
+                    .query(id, &sql, params, args.flag(3)?, args.count(4)?)
+            }
             "url.parse" => {
                 let input = args.string(0)?;
 
@@ -425,6 +444,14 @@ impl<'a> Args<'a> {
         match self.take(index) {
             Value::Number(number) if number.is_finite() => Ok(number),
             _ => Err(self.wrong(index, "a finite number")),
+        }
+    }
+
+    /// A count of things: a whole number of zero or more.
+    fn count(&mut self, index: usize) -> Result<usize, OpError> {
+        match self.take(index) {
+            Value::Number(number) if number.fract() == 0.0 && number >= 0.0 => Ok(number as usize),
+            _ => Err(self.wrong(index, "a whole number of zero or more")),
         }
     }
 

@@ -21,5 +21,6 @@ hyper-util.workspace = true
 http-body-util.workspace = true
 bytes.workspace = true
 futures-util.workspace = true
+rusqlite.workspace = true
 url.workspace = true
 form_urlencoded.workspace = true
