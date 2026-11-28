@@ -55,7 +55,12 @@ is checked against Node 26: the test prints the same thing on both.
   watcher keeps the program alive until `close()`. `unref()` pauses delivery until `ref()`.
   `cpSync` (and `cp`: `recursive`, `force`, `errorOnExist`, `filter`, `dereference`,
   `verbatimSymlinks`), `symlink`, `readlink` and `globSync` (`*`, `?`, `**`, a `cwd`).
-  No streams yet.
+  Reading by position: `openSync`/`readSync`/`closeSync` (read-only, `position` or the
+  current one), `fs.promises.open()` giving a `FileHandle` with `read` (`{buffer, offset,
+  length, position}` or positional arguments), `readFile`, `stat`, `close`, and
+  `createReadStream(path, { start, end, highWaterMark, encoding })` (`end` inclusive, as in
+  Node): `data`, `end`, `close`, `error`, `pipe`, `destroy`, async iteration; no `readable`
+  event. Only `createReadStream` is a stream so far.
 - `readline`: `createInterface({ input })` gives `line` events, `close` and the lines as an
   async iterator; no prompt or terminal editing.
 - `crypto`: `createHash` and `createHmac` (sha1, sha256, sha384, sha512; no md5),
@@ -90,7 +95,8 @@ function reads the same on every run; that makes it big (38 MB for that compiler
 
 `bun:sqlite` and `bun:test` are nerv's `nerv:sqlite` and `nerv:test`, and a global `Bun`
 has what such code reaches for: `Bun.file` (`text`, `json`, `bytes`, `stream`, `exists`,
-`size`, `delete`), `Bun.write` (text, bytes, a `Blob`, a `Response` or another file, which
+`size`, `delete`, `slice(start, end, type)`: a byte range read only when asked, so
+`new Response(Bun.file(p).slice(a, b))` streams just that range), `Bun.write` (text, bytes, a `Blob`, a `Response` or another file, which
 is copied), `Bun.CryptoHasher`, `Bun.spawn` and `Bun.spawnSync`, `Bun.argv`, `Bun.env` and
 `Bun.sleep`, `Bun.which`; `Bun.spawn` takes `stdio: [in, out, err]`. `import { spawnSync } from "bun"` gives the same members. A
 `with { type: "text" }` import gives the file as a string. `import.meta.dir`, `path` and `file` are there as well as Node's `dirname`
@@ -144,13 +150,16 @@ await out.write("one line\n")
 
 const file = await open("big.bin") // options: write, append, create, truncate, createNew
 const head = await file.read(16) // up to 16 bytes, or null at the end
+const mid = await file.read(16, 1000) // from byte 1000; the next read goes on after it
 await file.close()
 
 for await (const piece of readStream("big.bin")) console.log(piece.length) // 64 KiB each
+readStream("big.bin", { start: 100, end: 200 }) // only bytes 100 to 199 (end is exclusive)
 ```
 
-A handle has `read(size)`, `readAll()`, `write(textOrBytes)`, `close()` and `readable`, a
-stream of the rest of the file that closes it at the end. A handle that is collected without
+A handle has `read(size, position?)`, `readAll()`, `write(textOrBytes)`, `close()` and `readable`, a
+stream of the rest of the file that closes it at the end. `readAt(path, position, size)` and
+`readRange(path, start, end)` give the bytes of one range without opening a handle. A handle that is collected without
 being closed is closed then.
 
 Bytes cross from Rust into JS without a copy: the `Uint8Array` is made over the buffer the
