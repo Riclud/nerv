@@ -690,6 +690,37 @@ fn the_smaller_globals_behave_as_in_node() {
 }
 
 #[test]
+fn a_server_answers_fetch_and_stops() {
+    let output = run("http-serve.js");
+    let stderr = text(&output.stderr);
+
+    assert_eq!(output.status.code(), Some(0), "{stderr}");
+    assert_eq!(
+        text(&output.stdout),
+        r#"["127.0.0.1",true,true]
+[200,"text/plain;charset=UTF-8","plain GET /"]
+{"method":"POST","body":"the body","q":["1","2"],"mine":"yes","type":"text/plain;charset=UTF-8"}
+["PUT",true,false]
+{"method":"PUT","body":"hi","q":[],"mine":"from a Request","type":null}
+"3145728"
+["streamed","chunked","one two three"]
+[200,true,"plain GET /plain"]
+[404,false,"no such page"]
+[[500,"Internal Server Error"],[500,"Internal Server Error"]]
+[["slow","slow","slow"],true]
+["fetch failed","ECONNREFUSED"]
+[503,"handled: always"]
+"both stopped"
+"#
+    );
+    assert!(stderr.contains("Error: the handler broke"), "{stderr}");
+    assert!(
+        stderr.contains("TypeError: the fetch handler must give a Response"),
+        "{stderr}"
+    );
+}
+
+#[test]
 fn an_unref_timer_fires_but_does_not_keep_the_program_alive() {
     let output = run_with_internals("timer-unref.js");
 

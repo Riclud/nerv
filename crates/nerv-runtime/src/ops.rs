@@ -39,6 +39,25 @@ pub fn start(
         "res.write" => Box::pin(write(resources, args.id(0)?, args.text_or_bytes(1)?)),
         "res.close" => Box::pin(close(resources, args.id(0)?)),
         "hash.sha256File" => Box::pin(sha256_file(args.string(0)?)),
+        "http.listen" => Box::pin(crate::http::listen(
+            resources,
+            args.string(0)?,
+            args.port(1)?,
+        )),
+        "http.next" => Box::pin(crate::http::next(resources, args.id(0)?)),
+        "http.reply" => Box::pin(crate::http::reply(
+            resources,
+            args.id(0)?,
+            args.number(1)?,
+            args.pairs(2)?,
+            args.body(3)?.unwrap_or_default(),
+        )),
+        "http.replyStream" => Box::pin(crate::http::reply_stream(
+            resources,
+            args.id(0)?,
+            args.number(1)?,
+            args.pairs(2)?,
+        )),
         "net.fetch" => Box::pin(fetch(
             resources,
             args.string(0)?,
@@ -406,6 +425,16 @@ impl<'a> Args<'a> {
         match self.take(index) {
             Value::Number(number) if number.is_finite() => Ok(number),
             _ => Err(self.wrong(index, "a finite number")),
+        }
+    }
+
+    /// A TCP port, 0 for any free one.
+    fn port(&mut self, index: usize) -> Result<u16, OpError> {
+        match self.take(index) {
+            Value::Number(number) if number.fract() == 0.0 && (0.0..=65535.0).contains(&number) => {
+                Ok(number as u16)
+            }
+            _ => Err(self.wrong(index, "a port from 0 to 65535")),
         }
     }
 
