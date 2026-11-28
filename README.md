@@ -308,7 +308,8 @@ The handler gets a standard `Request` and gives a `Response` (or a promise of on
 `ReadableStream` body is sent a piece at a time, and a request body is read in pieces as
 it comes. Requests are handled at the same time. A handler that throws gets a 500, or
 what `onError(error)` gives. `stop()` takes no new connections and lets the ones in
-flight finish; a `signal` stops the server too. `server.requestIP(request)` says where a
+flight finish; a `signal` stops the server too. A request's `signal` aborts when its client
+goes away, so a long handler can stop. `server.requestIP(request)` says where a
 request came from, and a body over `maxRequestBodySize` (128 MiB unless told) gets a 413.
 HTTP/1.1 only, served by hyper. `Bun.serve` is this server.
 
