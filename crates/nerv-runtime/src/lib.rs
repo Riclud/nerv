@@ -15,6 +15,7 @@ mod resources;
 mod sqlite;
 mod typescript;
 mod urls;
+mod watch;
 mod worker;
 
 use std::fmt;

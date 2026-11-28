@@ -1,11 +1,11 @@
-import { op, opSync } from "nerv:internal/ops"
+import { cancellableOp, op, opSync } from "nerv:internal/ops"
 import * as files from "nerv:fs"
 import { Buffer } from "node:buffer"
+import { EventEmitter } from "node:events"
 import { dirname, resolve } from "node:path"
 
 // Node's fs over nerv's file calls, in its three styles: `readFileSync` blocks as it does
-// in Node, `fs.promises` and the callbacks go through the event loop. Streams and watching
-// are not here yet.
+// in Node, `fs.promises` and the callbacks go through the event loop. Streams are not here yet.
 
 const toPath = (path) => {
   if (typeof path === "string") return path
@@ -385,12 +385,202 @@ export const access = callback(promises.access)
 export const mkdtemp = callback(promises.mkdtemp)
 export const chmod = callback(promises.chmod)
 
-// Deprecated in Node and kept there: the callback gets only a boolean.
-/** Watching for changes is not in nerv yet; it throws, which callers already allow for. */
-export const watch = (path) => {
-  throw Object.assign(new Error(`ENOSYS: nerv cannot watch files yet, watch '${toPath(path)}'`), { code: "ENOSYS", syscall: "watch" })
+// Watching, on Linux's inotify. The runtime holds the watcher; one op at a time waits for
+// its next batch of `[eventType, filename]` pairs, so an open watcher keeps the program
+// alive and cancelling that op lets it end.
+const abortError = () => {
+  return Object.assign(new Error("The operation was aborted"), { name: "AbortError", code: "ABORT_ERR" })
 }
 
+const openWatch = (path, options, onEvents, onError) => {
+  const target = typeof path === "string" ? resolve(path) : toPath(path)
+  const id = opSync("fs.watch", target, options.recursive === true)
+
+  let cancel = null
+  let closed = false
+  let paused = false
+
+  const listen = async () => {
+    while (!closed && !paused) {
+      const waiting = cancellableOp("fs.watchNext", id)
+
+      cancel = waiting.cancel
+
+      let events
+
+      try {
+        events = await waiting.promise
+      } catch (error) {
+        cancel = null
+
+        if (!closed) onError(error)
+
+        return
+      }
+
+      cancel = null
+      onEvents(events)
+    }
+  }
+
+  void listen()
+
+  return {
+    close: () => {
+      if (closed) return
+
+      closed = true
+      cancel?.()
+      void op("res.close", id)
+    },
+    ref: () => {
+      if (!paused) return
+
+      paused = false
+      void listen()
+    },
+    // Events that come while it is unref'd wait in the system until `ref()`.
+    unref: () => {
+      paused = true
+      cancel?.()
+      cancel = null
+    },
+  }
+}
+
+const watchOptions = (options) => {
+  if (typeof options === "string") return { encoding: options }
+
+  return options ?? {}
+}
+
+const named = (filename, encoding) => {
+  if (encoding === "buffer") return Buffer.from(filename)
+
+  return filename
+}
+
+export class FSWatcher extends EventEmitter {
+  #watch = null
+
+  /** Starts watching `path`; throws as Node does when it is not there. */
+  start(path, options) {
+    const { encoding, signal } = options
+
+    this.#watch = openWatch(
+      path,
+      options,
+      (events) => {
+        for (const [eventType, filename] of events) this.emit("change", eventType, named(filename, encoding))
+      },
+      (error) => {
+        this.emit("error", error)
+        this.close()
+      },
+    )
+
+    if (options.persistent === false) this.#watch.unref()
+
+    if (!signal) return
+
+    if (signal.aborted) return this.close()
+
+    signal.addEventListener("abort", () => this.close(), { once: true })
+  }
+
+  close() {
+    if (!this.#watch) return
+
+    this.#watch.close()
+    this.#watch = null
+    this.emit("close")
+  }
+
+  ref() {
+    this.#watch?.ref()
+
+    return this
+  }
+
+  unref() {
+    this.#watch?.unref()
+
+    return this
+  }
+}
+
+/** Watches a file or directory; `recursive` also watches what is made below it. */
+export const watch = (path, options = {}, listener = undefined) => {
+  if (typeof options === "function") return watch(path, {}, options)
+
+  const watcher = new FSWatcher()
+
+  if (listener) watcher.on("change", listener)
+
+  watcher.start(path, watchOptions(options))
+
+  return watcher
+}
+
+promises.watch = async function* (path, options = {}) {
+  const { encoding, signal } = watchOptions(options)
+  const queue = []
+
+  let wake = null
+  let failure = null
+  let aborted = false
+
+  const poke = () => {
+    wake?.()
+    wake = null
+  }
+
+  const watcher = openWatch(
+    path,
+    watchOptions(options),
+    (events) => {
+      queue.push(...events)
+      poke()
+    },
+    (error) => {
+      failure = error
+      poke()
+    },
+  )
+  const abort = () => {
+    aborted = true
+    poke()
+  }
+
+  if (signal?.aborted) abort()
+
+  signal?.addEventListener("abort", abort, { once: true })
+
+  try {
+    while (true) {
+      if (aborted) throw abortError()
+
+      if (failure) throw failure
+
+      if (queue.length === 0) {
+        await new Promise((resolve) => {
+          wake = resolve
+        })
+
+        continue
+      }
+
+      const [eventType, filename] = queue.shift()
+
+      yield { eventType, filename: named(filename, encoding) }
+    }
+  } finally {
+    signal?.removeEventListener("abort", abort)
+    watcher.close()
+  }
+}
+
+// Deprecated in Node and kept there: the callback gets only a boolean.
 export const exists = (path, done) => {
   files.exists(toPath(path)).then(done, () => done(false))
 }

@@ -38,6 +38,8 @@ pub enum Resource {
     ChildIn(tokio::process::ChildStdin),
     ChildOut(tokio::process::ChildStdout),
     ChildErr(tokio::process::ChildStderr),
+    /// A watch on files, with inotify behind it.
+    Watch(crate::watch::Watcher),
     /// The program's own standard input.
     Stdin(tokio::io::Stdin),
     /// The way back for a reply; taken once it is sent.
@@ -66,7 +68,7 @@ impl Drop for Sending {
 
 // Each resource has its own lock, so reads of two files do not wait for each other, and two
 // reads of one file run one after the other.
-type Slot = Arc<tokio::sync::Mutex<Resource>>;
+pub(crate) type Slot = Arc<tokio::sync::Mutex<Resource>>;
 
 #[derive(Default)]
 pub struct Resources {
@@ -423,6 +425,10 @@ impl Resources {
         }
 
         Ok(())
+    }
+
+    pub(crate) fn get_slot(&self, id: u64) -> Result<Slot, OpError> {
+        self.get(id)
     }
 
     fn get(&self, id: u64) -> Result<Slot, OpError> {

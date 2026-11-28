@@ -18,6 +18,7 @@ export const {
   access,
   mkdtemp,
   chmod,
+  watch,
   constants,
 } = promises
 

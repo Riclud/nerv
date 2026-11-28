@@ -45,6 +45,7 @@ pub fn start(
             Box::pin(crate::http::serve(resources, id, max_body as u64))
         }
         "http.gone" => Box::pin(crate::http::gone(resources, args.id(0)?)),
+        "fs.watchNext" => Box::pin(crate::watch::next(resources, args.id(0)?)),
         "http.next" => Box::pin(crate::http::next(resources, args.id(0)?)),
         // tokio's stdin reads on a blocking thread, so a script waiting for input blocks nothing.
         "process.stdin" => Box::pin(async move {
@@ -369,6 +370,7 @@ impl SyncOps for Host {
                 args.pairs(2)?,
                 args.id(3)?,
             ),
+            "fs.watch" => crate::watch::start(self.loop_resources()?, args.path(0)?, args.flag(1)?),
             "worker.inbox" => Ok(self
                 .inbox
                 .get()
