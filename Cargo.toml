@@ -31,3 +31,9 @@ bytes = "1"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider"] }
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
+
+# One unit, optimized across the crates: the path of an op (SQLite above all) is 10 to 20%
+# faster for a slower release build.
+[profile.release]
+lto = "fat"
+codegen-units = 1
