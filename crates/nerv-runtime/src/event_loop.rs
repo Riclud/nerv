@@ -18,11 +18,27 @@ struct Timers {
     // Ordered by deadline, then by id, so timers due at the same moment keep their order.
     queue: BTreeSet<(Instant, u64)>,
     active: HashMap<u64, Timer>,
+    // Timers that keep the program alive; the unref'd ones are not counted.
+    refed: usize,
 }
 
 struct Timer {
     deadline: Instant,
     interval: Option<Duration>,
+    unref: bool,
+}
+
+impl Timers {
+    /// Takes the timer out of the table, keeping the count of timers that hold the loop.
+    fn remove(&mut self, id: u64) -> Option<Timer> {
+        let timer = self.active.remove(&id)?;
+
+        if !timer.unref {
+            self.refed -= 1;
+        }
+
+        Some(timer)
+    }
 }
 
 pub struct EventLoop {
@@ -67,11 +83,13 @@ impl Scheduler for EventLoop {
         let mut timers = self.timers.borrow_mut();
 
         timers.queue.insert((deadline, id));
+        timers.refed += 1;
         timers.active.insert(
             id,
             Timer {
                 deadline,
                 interval: repeat.then_some(delay),
+                unref: false,
             },
         );
     }
@@ -79,11 +97,22 @@ impl Scheduler for EventLoop {
     fn clear_timer(&self, id: u64) {
         let mut timers = self.timers.borrow_mut();
 
-        let Some(timer) = timers.active.remove(&id) else {
+        let Some(timer) = timers.remove(id) else {
             return;
         };
 
         timers.queue.remove(&(timer.deadline, id));
+    }
+
+    fn unref_timer(&self, id: u64) {
+        let mut timers = self.timers.borrow_mut();
+
+        let Some(timer) = timers.active.get_mut(&id).filter(|timer| !timer.unref) else {
+            return;
+        };
+
+        timer.unref = true;
+        timers.refed -= 1;
     }
 
     fn start_op(&self, call: OpCall) {
@@ -137,7 +166,7 @@ impl EventLoop {
 
             let next = self.next_deadline();
 
-            if next.is_none() && self.pending_ops.get() == 0 {
+            if self.timers.borrow().refed == 0 && self.pending_ops.get() == 0 {
                 break;
             }
 
@@ -202,7 +231,7 @@ impl EventLoop {
         timers.queue.remove(&(deadline, id));
 
         let Some(interval) = interval else {
-            timers.active.remove(&id);
+            timers.remove(id);
 
             return true;
         };

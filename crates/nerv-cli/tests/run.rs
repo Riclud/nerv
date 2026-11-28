@@ -351,6 +351,17 @@ fn console_formats_values_like_node() {
 }
 
 #[test]
+fn an_unref_timer_fires_but_does_not_keep_the_program_alive() {
+    let output = run("timer-unref.js");
+
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert_eq!(
+        text(&output.stdout),
+        "unref'd, before the end\nticks 2\nkept\n"
+    );
+}
+
+#[test]
 fn performance_counts_milliseconds_from_the_start() {
     let output = run("performance.js");
 

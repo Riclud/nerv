@@ -7,7 +7,12 @@ use std::time::Duration;
 
 use nerv_engine::Scheduler;
 use rquickjs::function::{Opt, Rest};
-use rquickjs::{Coerced, Ctx, Error, Exception, Function, Persistent, Result, Value};
+use rquickjs::module::{Declarations, Exports, ModuleDef};
+use rquickjs::{Coerced, Ctx, Error, Exception, Function, JsLifetime, Persistent, Result, Value};
+
+/// The engine module that exports `unrefTimer(id)`: the runtime's own JS uses it for timers
+/// that must not keep the program alive. Scripts get no `unref` on the id `setTimeout` returns.
+pub const MODULE: &str = "nerv:internal/timers";
 
 struct Timer {
     callback: Persistent<Function<'static>>,
@@ -50,7 +55,57 @@ impl Timers {
     }
 }
 
+struct TimersUserData {
+    timers: SharedTimers,
+    scheduler: Rc<dyn Scheduler>,
+}
+
+unsafe impl<'js> JsLifetime<'js> for TimersUserData {
+    type Changed<'to> = TimersUserData;
+}
+
+pub struct TimersModule;
+
+impl ModuleDef for TimersModule {
+    fn declare(declarations: &Declarations) -> Result<()> {
+        declarations.declare("unrefTimer")?;
+
+        Ok(())
+    }
+
+    fn evaluate<'js>(ctx: &Ctx<'js>, exports: &Exports<'js>) -> Result<()> {
+        exports.export(
+            "unrefTimer",
+            Function::new(ctx.clone(), unref_timer)?.with_name("unrefTimer")?,
+        )?;
+
+        Ok(())
+    }
+}
+
+fn unref_timer(ctx: Ctx<'_>, id: Value<'_>) -> Result<()> {
+    let data = ctx
+        .userdata::<TimersUserData>()
+        .ok_or_else(|| Exception::throw_internal(&ctx, "timers are not installed"))?;
+
+    let Some(id) = timer_id(&id) else {
+        return Ok(());
+    };
+
+    if data.timers.borrow().waiting.contains_key(&id) {
+        data.scheduler.unref_timer(id);
+    }
+
+    Ok(())
+}
+
 pub fn install(ctx: &Ctx<'_>, timers: SharedTimers, scheduler: Rc<dyn Scheduler>) -> Result<()> {
+    ctx.store_userdata(TimersUserData {
+        timers: timers.clone(),
+        scheduler: scheduler.clone(),
+    })
+    .map_err(|_| Exception::throw_internal(ctx, "timers were installed twice"))?;
+
     let globals = ctx.globals();
 
     for (name, repeat) in [("setTimeout", false), ("setInterval", true)] {

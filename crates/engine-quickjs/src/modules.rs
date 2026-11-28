@@ -29,6 +29,7 @@ impl Resolver for HostResolver {
             crate::globals::MODULE,
             crate::console::INSPECT_MODULE,
             crate::control::MODULE,
+            crate::timers::MODULE,
         ];
 
         if engine_owned.contains(&name) {
@@ -70,6 +71,10 @@ impl Loader for HostLoader {
 
         if name == crate::control::MODULE {
             return Module::declare_def::<crate::control::ControlModule, _>(ctx.clone(), name);
+        }
+
+        if name == crate::timers::MODULE {
+            return Module::declare_def::<crate::timers::TimersModule, _>(ctx.clone(), name);
         }
 
         let code = self

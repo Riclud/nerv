@@ -120,6 +120,11 @@ pub trait Scheduler {
 
     fn clear_timer(&self, id: u64);
 
+    /// Stops the timer from keeping the program alive: it still fires while something else
+    /// does, and the program ends when only such timers are left. The runtime itself needs
+    /// this for `AbortSignal.timeout`, which must not hold a finished program open.
+    fn unref_timer(&self, id: u64);
+
     /// Starts an op and returns at once; its result comes back through
     /// `Engine::complete_ops`.
     fn start_op(&self, call: OpCall);

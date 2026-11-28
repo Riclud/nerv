@@ -373,6 +373,8 @@ mod tests {
 
         fn clear_timer(&self, _id: u64) {}
 
+        fn unref_timer(&self, _id: u64) {}
+
         fn start_op(&self, call: OpCall) {
             self.0.borrow_mut().push(call);
         }
