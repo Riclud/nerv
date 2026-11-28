@@ -717,6 +717,16 @@ fn node_fs_prints_what_node_prints() {
 }
 
 #[test]
+fn fs_watch_reports_what_changes_and_ends_with_close() {
+    let output = run_in_temp_dir("fs-watch.js", |_| {});
+    let expected =
+        std::fs::read_to_string(script("fs-watch.expected")).expect("the expected output");
+
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert_eq!(text(&output.stdout), expected);
+}
+
+#[test]
 fn stdout_and_stderr_take_text_as_it_is() {
     let output = run("write.js");
 
