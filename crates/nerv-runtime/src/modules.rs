@@ -33,6 +33,7 @@ const BUILTINS: &[(&str, &str)] = &[
     ("node:util", include_str!("js/node/util.js")),
     ("node:events", include_str!("js/node/events.js")),
     ("node:os", include_str!("js/node/os.js")),
+    ("node:buffer", include_str!("js/node/buffer.js")),
     (PRELUDE, include_str!("js/prelude.js")),
 ];
 

@@ -629,6 +629,16 @@ fn node_s_path_util_events_and_os_print_what_node_prints() {
 }
 
 #[test]
+fn buffer_prints_what_node_prints() {
+    let output = run("node-buffer.js");
+    let expected =
+        std::fs::read_to_string(script("node-buffer.expected")).expect("the expected output");
+
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert_eq!(text(&output.stdout), expected);
+}
+
+#[test]
 fn an_unref_timer_fires_but_does_not_keep_the_program_alive() {
     let output = run_with_internals("timer-unref.js");
 
