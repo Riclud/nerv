@@ -1,0 +1,8 @@
+[6,"text/plain","abcdEF",[97,98,99,100,69,70],"[object Blob]"]
+["bc",2,"x/y"]
+[6,"abcdEF"]
+["abcdEF","text/plain",null]
+"A\u0000B\u0000"
+"sent"
+["notes.txt",7,"text/plain",1000,true,"[object File]","content"]
+[0,""]

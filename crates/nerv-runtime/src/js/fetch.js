@@ -174,10 +174,25 @@ class NetworkBody {
   }
 }
 
-const BODY_TYPES = "a string, a Uint8Array, a ReadableStream or null"
+const BODY_TYPES = "a string, a Uint8Array, an ArrayBuffer, a Blob, a ReadableStream or null"
 
 const isBody = (body) => {
   return body === null || typeof body === "string" || body instanceof Uint8Array || body instanceof ReadableStream
+}
+
+// The bodies that are only another form of bytes become the bytes; a Blob gives its type.
+const normalBody = (body, headers) => {
+  if (body instanceof Blob) {
+    if (body.type && !headers.has("content-type")) headers.set("content-type", body.type)
+
+    return body.bytesNow()
+  }
+
+  if (body instanceof ArrayBuffer) return new Uint8Array(body)
+
+  if (ArrayBuffer.isView(body) && !(body instanceof Uint8Array)) return new Uint8Array(body.buffer, body.byteOffset, body.byteLength)
+
+  return body
 }
 
 let setBody
@@ -304,9 +319,11 @@ export class Response extends Body {
   #headers
 
   constructor(body = null, init = {}) {
-    super(body)
-
     const { status = 200, statusText = "", headers = undefined } = init ?? {}
+    const own = new Headers(headers)
+
+    body = normalBody(body, own)
+    super(body)
 
     if (!Number.isInteger(status) || status < 200 || status > 599) {
       throw new RangeError(`invalid response status: ${status}`)
@@ -314,7 +331,7 @@ export class Response extends Body {
 
     this.#status = status
     this.#statusText = String(statusText)
-    this.#headers = new Headers(headers)
+    this.#headers = own
 
     if (typeof body === "string" && !this.#headers.has("content-type")) {
       this.#headers.set("content-type", "text/plain;charset=UTF-8")
@@ -410,11 +427,13 @@ export class Request extends Body {
       throw new TypeError(`a ${verb} request cannot have a body`)
     }
 
-    super(body ?? null)
+    const own = new Headers(headers)
+
+    super(normalBody(body ?? null, own))
 
     this.#method = verb
     this.#url = from ? from.url : new URL(String(input)).href
-    this.#headers = new Headers(headers)
+    this.#headers = own
     this.#signal = signal
 
     if (typeof body === "string" && !this.#headers.has("content-type")) {
@@ -471,7 +490,8 @@ export const fetch = async (input, init = {}) => {
   } = init ?? {}
   const verb = String(method).toUpperCase()
   const requestHeaders = new Headers(headers)
-  const payload = body instanceof ReadableStream ? await readAllBytes(body) : body
+  const given = normalBody(body, requestHeaders)
+  const payload = given instanceof ReadableStream ? await readAllBytes(given) : given
 
   if (payload !== null && (verb === "GET" || verb === "HEAD")) {
     throw new TypeError(`a ${verb} request cannot have a body`)
