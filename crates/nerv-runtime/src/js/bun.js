@@ -153,10 +153,49 @@ class CryptoHasher {
   }
 }
 
+// `stdio: [in, out, err]` is the same as the three named options; a named one wins.
+const withStdio = (options) => {
+  const [stdin, stdout, stderr] = options.stdio ?? []
+
+  return { ...options, stdin: options.stdin ?? stdin, stdout: options.stdout ?? stdout, stderr: options.stderr ?? stderr }
+}
+
 const commandOf = (command, options) => {
   const list = Array.isArray(command) ? command : command.cmd
 
-  return [list, Array.isArray(command) ? options : command]
+  return [list, withStdio(Array.isArray(command) ? options : command)]
+}
+
+/** Bun.which: the first executable `name` is on the PATH (or the one given), or null. */
+const which = (name, options = {}) => {
+  const path = options.PATH ?? env.PATH ?? ""
+  const cwd = options.cwd ?? globalThis.process?.cwd() ?? "/"
+  const executable = (file) => {
+    try {
+      const info = opSync("fs.stat", file)
+
+      return info.isFile && (info.mode & 0o111) !== 0
+    } catch {
+      // A missing or unreadable candidate is just not the program.
+      return false
+    }
+  }
+
+  if (name.includes("/")) {
+    const file = name.startsWith("/") ? name : `${cwd}/${name}`
+
+    return executable(file) ? file : null
+  }
+
+  for (const dir of path.split(":")) {
+    if (dir === "") continue
+
+    const file = `${dir.startsWith("/") ? dir : `${cwd}/${dir}`}/${name}`
+
+    if (executable(file)) return file
+  }
+
+  return null
 }
 
 const STDIO = new Set(["pipe", "inherit", "ignore"])
@@ -274,6 +313,7 @@ export const Bun = {
   CryptoHasher,
   spawn,
   spawnSync,
+  which,
   // nerv's server, which has Bun's shape: it returns at once with its port.
   serve,
   // Bun.stdin is a BunFile of the input; text, bytes, json and stream cover what is read.
@@ -289,5 +329,5 @@ export const Bun = {
 
 // `import { spawnSync } from "bun"` gives the same members as the global.
 export const { version, revision, argv, main, file, sleep, nanoseconds } = Bun
-export { write, spawn, spawnSync, serve, CryptoHasher }
+export { write, spawn, spawnSync, which, serve, CryptoHasher }
 export default Bun

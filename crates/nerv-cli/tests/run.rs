@@ -1068,6 +1068,16 @@ fn node_os_tells_what_the_machine_is() {
 }
 
 #[test]
+fn bun_which_and_the_stdio_array_do_what_bun_does() {
+    let output = run("bun-which-stdio.js");
+    let expected =
+        std::fs::read_to_string(script("bun-which-stdio.expected")).expect("the expected output");
+
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert_eq!(text(&output.stdout), expected);
+}
+
+#[test]
 fn readline_gives_the_lines_of_standard_input_as_node_does() {
     let mut child = Command::new(env!("CARGO_BIN_EXE_nerv"))
         .args(["run", script("readline.js").to_str().unwrap()])

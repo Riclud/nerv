@@ -1,0 +1,6 @@
+true null /bin/sh null
+"to-out\n" "to-err\n"
+0
+inherited
+0
+3 "sync\n"
