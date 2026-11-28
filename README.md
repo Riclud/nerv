@@ -97,7 +97,8 @@ Besides `fetch`, `AbortController`, `ReadableStream` and the rest above: `URL` a
 `MessageEvent`, `ErrorEvent`, and `Intl.Collator`, by ICU4X's collator, which also makes
 `localeCompare` follow the locale (the system's by default, from `LC_ALL`, `LC_COLLATE` or
 `LANG`, as in Node). Not there: the rest of `Intl` and `WebAssembly` (QuickJS has
-neither) and `FormData`. Streams: readable, writable and transform, with `pipeTo`, `pipeThrough`, `tee` and the text encoding streams; byte streams with BYOB readers are not here.
+neither). `FormData` is there, and a body of one goes out as multipart; `formData()` reads
+multipart and URL-encoded bodies, and `Response` and `Request` have `clone()`. Streams: readable, writable and transform, with `pipeTo`, `pipeThrough`, `tee` and the text encoding streams; byte streams with BYOB readers are not here.
 
 `nerv:internal/*` modules are nerv's own and cannot be imported.
 
