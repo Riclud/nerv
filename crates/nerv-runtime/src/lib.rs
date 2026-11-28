@@ -14,6 +14,7 @@ mod resources;
 mod sqlite;
 mod typescript;
 mod urls;
+mod worker;
 
 use std::fmt;
 
@@ -22,6 +23,7 @@ use nerv_engine::{Engine, ScriptError, Stop};
 pub use event_loop::EventLoop;
 pub use modules::FileModules;
 pub use ops::{Host, TestProgress};
+pub use worker::{Envelope, Launcher, Link};
 
 #[derive(Debug)]
 pub enum RunError {
@@ -75,11 +77,32 @@ pub fn run_test_file(
     }
 }
 
+/// Like `run_file`, for a worker's script: the worker's scope (`self`, `postMessage`,
+/// `onmessage`) is put in place first. The host should be made with `Host::for_worker`, and
+/// its inbox given with `Host::set_inbox`.
+pub fn run_worker(
+    engine: &mut impl Engine,
+    event_loop: &EventLoop,
+    host: &Host,
+) -> Result<i32, RunError> {
+    let main = host.script_path().to_string_lossy().into_owned();
+    let result = engine
+        .run_main(modules::PRELUDE)
+        .and_then(|()| engine.run_main(modules::WORKER_SCOPE))
+        .and_then(|()| event_loop.run(engine, &main));
+
+    stopped(result)
+}
+
 fn run_main(engine: &mut impl Engine, event_loop: &EventLoop, main: &str) -> Result<i32, RunError> {
     let result = engine
         .run_main(modules::PRELUDE)
         .and_then(|()| event_loop.run(engine, main));
 
+    stopped(result)
+}
+
+fn stopped(result: Result<(), Stop>) -> Result<i32, RunError> {
     match result {
         Ok(()) => Ok(0),
         Err(Stop::Exit(code)) => Ok(code),

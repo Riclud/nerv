@@ -49,10 +49,15 @@ const BUILTINS: &[(&str, &str)] = &[
     ("nerv:internal/navigator", include_str!("js/navigator.js")),
     ("node:url", include_str!("js/node/url.js")),
     (PRELUDE, include_str!("js/prelude.js")),
+    (WORKER_SCOPE, include_str!("js/worker-scope.js")),
+    ("nerv:internal/worker", include_str!("js/worker.js")),
 ];
 
 /// Runs before the main module and puts the globals (`fetch` and friends) in place.
 pub const PRELUDE: &str = "nerv:prelude";
+
+/// Runs after the prelude in a worker: `self`, `postMessage` and the messages from the parent.
+pub const WORKER_SCOPE: &str = "nerv:internal/worker-scope";
 
 /// The main module of a test file is made up: it imports the file, waits for it to finish
 /// evaluating, then runs the tests it registered. The name is this prefix and the file path.

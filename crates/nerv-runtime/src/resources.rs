@@ -21,6 +21,12 @@ pub enum Resource {
         tokio::sync::mpsc::Receiver<crate::http::Arrival>,
         tokio::sync::watch::Receiver<()>,
     ),
+    /// The parent's way to a worker, and the worker's messages back. Two resources, so a
+    /// post does not wait behind a read that waits for the next message.
+    WorkerTo(tokio::sync::mpsc::UnboundedSender<nerv_engine::Value>),
+    WorkerFrom(tokio::sync::mpsc::UnboundedReceiver<crate::worker::Envelope>),
+    /// A worker's messages from its parent.
+    Inbox(tokio::sync::mpsc::UnboundedReceiver<nerv_engine::Value>),
     /// A program the script started, and its pipes.
     Child(tokio::process::Child),
     ChildIn(tokio::process::ChildStdin),
@@ -40,6 +46,8 @@ pub struct Resources {
     open: Mutex<HashMap<u64, Slot>>,
     // Tasks that work for a resource (a listener's accepting) and stop when it closes.
     tasks: Mutex<HashMap<u64, tokio::task::AbortHandle>>,
+    // How a worker is started; the binary sets it, since only it knows the engine.
+    launcher: std::sync::OnceLock<crate::worker::Launcher>,
 }
 
 impl Drop for Resources {
@@ -90,6 +98,77 @@ impl Resources {
         }
 
         self.table().remove(&id).is_some()
+    }
+
+    pub fn set_launcher(&self, launcher: crate::worker::Launcher) {
+        // Set once, when the loop is made; a second call keeps the first.
+        let _ = self.launcher.set(launcher);
+    }
+
+    /// Starts a worker on the script and gives `{ to, from }`, the ids to post to it and to
+    /// read its messages from.
+    pub fn start_worker(&self, path: std::path::PathBuf) -> Result<nerv_engine::Value, OpError> {
+        let launcher = self
+            .launcher
+            .get()
+            .ok_or_else(|| OpError::new("ENOSYS", "ENOSYS: this runtime cannot start workers"))?;
+
+        let (to, from, link) = crate::worker::channels();
+
+        launcher(path, link);
+
+        Ok(nerv_engine::Value::Object(vec![
+            (
+                "to".into(),
+                nerv_engine::Value::Number(self.add(Resource::WorkerTo(to)) as f64),
+            ),
+            (
+                "from".into(),
+                nerv_engine::Value::Number(self.add(Resource::WorkerFrom(from)) as f64),
+            ),
+        ]))
+    }
+
+    pub async fn post_to_worker(
+        &self,
+        id: u64,
+        message: nerv_engine::Value,
+    ) -> Result<(), OpError> {
+        let slot = self.get(id)?;
+        let resource = slot.lock().await;
+
+        let Resource::WorkerTo(to) = &*resource else {
+            return Err(OpError::new("EBADF", "EBADF: that is not a worker"));
+        };
+
+        // A worker that ended takes no more messages; they are dropped, as in browsers.
+        let _ = to.send(message);
+
+        Ok(())
+    }
+
+    /// The next message from a worker, or `None` once it ended.
+    pub async fn next_from_worker(&self, id: u64) -> Result<Option<crate::worker::Envelope>, OpError> {
+        let slot = self.get(id)?;
+        let mut resource = slot.lock().await;
+
+        let Resource::WorkerFrom(from) = &mut *resource else {
+            return Err(OpError::new("EBADF", "EBADF: that is not a worker"));
+        };
+
+        Ok(from.recv().await)
+    }
+
+    /// The next message from the parent, or `None` once the parent let the worker go.
+    pub async fn next_from_parent(&self, id: u64) -> Result<Option<nerv_engine::Value>, OpError> {
+        let slot = self.get(id)?;
+        let mut resource = slot.lock().await;
+
+        let Resource::Inbox(inbox) = &mut *resource else {
+            return Err(OpError::new("EBADF", "EBADF: that is not an inbox"));
+        };
+
+        Ok(inbox.recv().await)
     }
 
     /// The requests waiting at a listener: at least one, and the others already queued up

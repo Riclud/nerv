@@ -12,6 +12,8 @@ lazyGlobals("nerv:internal/web", [
   "AbortSignal",
   "CustomEvent",
   "DOMException",
+  "ErrorEvent",
+  "MessageEvent",
   "Event",
   "EventTarget",
 ])
@@ -45,6 +47,8 @@ globalThis.setImmediate = (callback, ...args) => setTimeout(callback, 0, ...args
 globalThis.clearImmediate = (id) => clearTimeout(id)
 
 lazyGlobals("nerv:internal/intl", ["Intl"])
+
+lazyGlobals("nerv:internal/worker", ["Worker"])
 
 // QuickJS compares by code units whatever the locale; this goes through Intl's collator, so
 // `a.localeCompare(b, "ru")` sorts as it does elsewhere. The collator loads on first use.

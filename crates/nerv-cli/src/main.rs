@@ -4,10 +4,11 @@ use std::io::Write;
 use std::path::Path;
 use std::process::ExitCode;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use engine_quickjs::{Embedding, QuickJs};
 use nerv_engine::{Output, ScriptError, Stream};
-use nerv_runtime::{EventLoop, FileModules, Host};
+use nerv_runtime::{Envelope, EventLoop, FileModules, Host, Launcher, Link};
 
 const USAGE: &str = "usage: nerv run <file> [args...]\n       nerv test [path...]";
 
@@ -44,6 +45,8 @@ fn run(file: &Path, args: Vec<String>) -> ExitCode {
 /// A fresh engine and event loop for `host`'s script.
 fn start(host: &Rc<Host>) -> Result<(QuickJs, Rc<EventLoop>), ScriptError> {
     let event_loop = Rc::new(EventLoop::new());
+
+    event_loop.set_launcher(launcher());
     let engine = QuickJs::new(Embedding {
         output: terminal(),
         modules: Rc::new(modules()),
@@ -52,6 +55,40 @@ fn start(host: &Rc<Host>) -> Result<(QuickJs, Rc<EventLoop>), ScriptError> {
     })?;
 
     Ok((engine, event_loop))
+}
+
+/// Starts each worker on a thread of its own, with an engine and loop of its own.
+fn launcher() -> Launcher {
+    Arc::new(|path, link| {
+        // A thread that cannot start drops the link, and the parent hears the worker ended.
+        let _ = std::thread::Builder::new()
+            .name("nerv-worker".into())
+            .spawn(move || run_worker(&path, link));
+    })
+}
+
+fn run_worker(path: &Path, link: Link) {
+    let Link { inbox, outbox } = link;
+
+    let host = match Host::for_worker(path, outbox.clone()) {
+        Ok(host) => Rc::new(host),
+        Err(error) => {
+            let _ = outbox.send(Envelope::Error(error.to_string()));
+
+            return;
+        }
+    };
+
+    let (mut engine, event_loop) = match start(&host) {
+        Ok(started) => started,
+        Err(error) => return host.report_failure(error.to_string()),
+    };
+
+    host.set_inbox(event_loop.adopt_inbox(inbox));
+
+    if let Err(error) = nerv_runtime::run_worker(&mut engine, &event_loop, &host) {
+        host.report_failure(error.to_string());
+    }
 }
 
 /// `NERV_EXPOSE_INTERNALS=1` lets scripts import `nerv:internal/*`, for nerv's own tests.

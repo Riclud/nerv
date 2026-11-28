@@ -58,6 +58,48 @@ pub fn start(
             args.number(1)?,
             args.pairs(2)?,
         )),
+        "worker.start" => {
+            let path = args.path(0)?;
+
+            Box::pin(async move { resources.start_worker(path) })
+        }
+        "worker.post" => {
+            let id = args.id(0)?;
+            let message = args.take(1);
+
+            Box::pin(async move {
+                resources
+                    .post_to_worker(id, message)
+                    .await
+                    .map(|()| Value::Undefined)
+            })
+        }
+        "worker.next" => {
+            let id = args.id(0)?;
+
+            Box::pin(async move {
+                let envelope = resources.next_from_worker(id).await?;
+
+                Ok(match envelope {
+                    None => Value::Null,
+                    Some(crate::worker::Envelope::Message(data)) => {
+                        Value::Object(vec![("data".into(), data)])
+                    }
+                    Some(crate::worker::Envelope::Error(message)) => {
+                        Value::Object(vec![("error".into(), Value::String(message))])
+                    }
+                })
+            })
+        }
+        "worker.receive" => {
+            let id = args.id(0)?;
+
+            Box::pin(async move {
+                let message: Option<Value> = resources.next_from_parent(id).await?;
+
+                Ok(message.unwrap_or(Value::Null))
+            })
+        }
         "process.spawn" => {
             let spawn = crate::child::parse(args.string(0)?, args.take(1), args.take(2))?;
 
@@ -115,6 +157,9 @@ pub struct Host {
     hashes: crate::crypto::Hashes,
     databases: crate::sqlite::Databases,
     collators: crate::intl::Collators,
+    // In a worker: the way back to the parent, and the id of the parent's messages.
+    parent: Option<std::sync::Mutex<tokio::sync::mpsc::UnboundedSender<crate::worker::Envelope>>>,
+    inbox: std::cell::Cell<Option<u64>>,
 }
 
 /// How far the tests of a file got, as `nerv:test` reported it. The runner keeps it here,
@@ -153,6 +198,8 @@ impl Host {
             hashes: crate::crypto::Hashes::default(),
             databases: crate::sqlite::Databases::default(),
             collators: crate::intl::Collators::default(),
+            parent: None,
+            inbox: std::cell::Cell::new(None),
         })
     }
 
@@ -162,6 +209,47 @@ impl Host {
             testing: true,
             ..Self::new(script, Vec::new())?
         })
+    }
+
+    /// A host for a worker's script, with the way back to its parent.
+    pub fn for_worker(
+        script: &Path,
+        outbox: tokio::sync::mpsc::UnboundedSender<crate::worker::Envelope>,
+    ) -> Result<Self, RunError> {
+        Ok(Self {
+            parent: Some(std::sync::Mutex::new(outbox)),
+            ..Self::new(script, Vec::new())?
+        })
+    }
+
+    /// Gives the worker its parent's messages, as the resource `id` of its event loop.
+    pub fn set_inbox(&self, id: u64) {
+        self.inbox.set(Some(id));
+    }
+
+    /// Sends what ended the worker to its parent.
+    pub fn report_failure(&self, message: String) {
+        if let Some(parent) = &self.parent {
+            let _ = parent
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .send(crate::worker::Envelope::Error(message));
+        }
+    }
+
+    fn post_to_parent(&self, message: Value) -> Result<Value, OpError> {
+        let parent = self
+            .parent
+            .as_ref()
+            .ok_or_else(|| OpError::new("ENOSYS", "postMessage: this script is not a worker"))?;
+
+        // A parent that let the worker go takes no more messages.
+        let _ = parent
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .send(crate::worker::Envelope::Message(message));
+
+        Ok(Value::Undefined)
     }
 
     pub fn test_progress(&self) -> TestProgress {
@@ -237,6 +325,11 @@ impl SyncOps for Host {
             "process.platform" => Ok(platform()),
             "process.terminals" => Ok(terminals()),
             "process.signal" => signal_process(args.id(0)?, args.count(1)?),
+            "worker.inbox" => Ok(self
+                .inbox
+                .get()
+                .map_or(Value::Null, |id| Value::Number(id as f64))),
+            "worker.postToParent" => self.post_to_parent(args.take(0)),
             "intl.collator" => self.collators.get(
                 &args.string(0)?,
                 &args.string(1)?,

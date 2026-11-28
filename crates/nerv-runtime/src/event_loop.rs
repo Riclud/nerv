@@ -183,6 +183,19 @@ impl EventLoop {
         Self::default()
     }
 
+    /// Lets scripts on this loop start workers.
+    pub fn set_launcher(&self, launcher: crate::worker::Launcher) {
+        self.resources.set_launcher(launcher);
+    }
+
+    /// Takes a worker's messages from its parent as a resource; gives its id.
+    pub fn adopt_inbox(
+        &self,
+        inbox: tokio::sync::mpsc::UnboundedReceiver<nerv_engine::Value>,
+    ) -> u64 {
+        self.resources.add(crate::resources::Resource::Inbox(inbox))
+    }
+
     /// Runs the main module and then the loop until nothing is left to wait for, or until
     /// the script stops it. Timers and ops still waiting then are dropped with the loop.
     pub fn run(&self, engine: &mut impl Engine, main: &str) -> Result<(), Stop> {

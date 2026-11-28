@@ -826,6 +826,25 @@ fn the_bun_global_does_what_bun_does() {
 }
 
 #[test]
+fn workers_run_apart_and_talk_by_messages() {
+    let output = run("worker.js");
+
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert_eq!(
+        text(&output.stdout),
+        r#"{"ready":true,"self":true}
+{"doubled":42,"upper":"HI","sum":6}
+[2,4,6]
+["error",true]
+[8999994,true]
+true
+true
+"done"
+"#
+    );
+}
+
+#[test]
 fn an_unref_timer_fires_but_does_not_keep_the_program_alive() {
     let output = run_with_internals("timer-unref.js");
 

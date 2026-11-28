@@ -222,6 +222,44 @@ export class CustomEvent extends Event {
 
 tag(CustomEvent, "CustomEvent")
 
+/** What a worker and its parent send each other. */
+export class MessageEvent extends Event {
+  #data
+
+  constructor(type, init = {}) {
+    super(type, init)
+    this.#data = init?.data ?? null
+  }
+
+  get data() {
+    return this.#data
+  }
+}
+
+tag(MessageEvent, "MessageEvent")
+
+/** An error in a worker, as its parent hears of it. */
+export class ErrorEvent extends Event {
+  #message
+  #error
+
+  constructor(type, init = {}) {
+    super(type, init)
+    this.#message = String(init?.message ?? "")
+    this.#error = init?.error
+  }
+
+  get message() {
+    return this.#message
+  }
+
+  get error() {
+    return this.#error
+  }
+}
+
+tag(ErrorEvent, "ErrorEvent")
+
 // A listener that throws must not stop the others, and nobody awaits a dispatch, so the
 // error leaves through a timer and reaches the uncaught handler, as in Node.
 const report = (error) => {
