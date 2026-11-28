@@ -68,6 +68,8 @@ fn start_stoppable(
         event_loop.stop_when(stop);
     }
 
+    host.attach(&event_loop);
+
     Ok((engine, event_loop))
 }
 

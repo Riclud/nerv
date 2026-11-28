@@ -3,6 +3,7 @@ import { Buffer } from "node:buffer"
 import * as files from "nerv:fs"
 import { args, env, execPath, scriptPath, spawn as spawnProgram, spawnSync as spawnProgramSync, stdin } from "nerv:process"
 import { opSync } from "nerv:internal/ops"
+import { serve } from "nerv:http"
 
 // The part of Bun's global that code written for Bun reaches for, on nerv's own modules:
 // files, writes, hashing and programs. It is there so such code runs unchanged; new code
@@ -273,6 +274,8 @@ export const Bun = {
   CryptoHasher,
   spawn,
   spawnSync,
+  // nerv's server, which has Bun's shape: it returns at once with its port.
+  serve,
   // Bun.stdin is a BunFile of the input; text, bytes, json and stream cover what is read.
   stdin: {
     text: () => stdin.text(),

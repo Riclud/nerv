@@ -978,6 +978,54 @@ fn standard_input_is_read_in_pieces() {
 }
 
 #[test]
+fn a_body_over_the_limit_is_refused_even_when_its_size_is_not_said() {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_nerv"))
+        .args(["run", script("http-limit.js").to_str().unwrap()])
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .expect("nerv starts");
+
+    let mut stdout = std::io::BufReader::new(child.stdout.take().expect("stdout is piped"));
+    let mut port = String::new();
+
+    std::io::BufRead::read_line(&mut stdout, &mut port).expect("the port is printed");
+
+    let ask = |request: &str| {
+        let mut stream =
+            TcpStream::connect(("127.0.0.1", port.trim().parse::<u16>().unwrap())).unwrap();
+        let mut reply = String::new();
+
+        stream.write_all(request.as_bytes()).unwrap();
+        stream.read_to_string(&mut reply).unwrap();
+
+        reply
+    };
+
+    let small = ask(
+        "POST / HTTP/1.1\r\nHost: h\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n5\r\nhello\r\n0\r\n\r\n",
+    );
+    let big = ask(
+        "POST / HTTP/1.1\r\nHost: h\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n14\r\n01234567890123456789\r\n0\r\n\r\n",
+    );
+    let declared = ask(
+        "POST / HTTP/1.1\r\nHost: h\r\nContent-Length: 20\r\nConnection: close\r\n\r\n01234567890123456789",
+    );
+
+    let _ = child.kill();
+    let _ = child.wait();
+
+    assert!(
+        small.starts_with("HTTP/1.1 200") && small.ends_with("read 5 from IPv4"),
+        "{small}"
+    );
+    assert!(
+        big.starts_with("HTTP/1.1 413") && big.ends_with("refused: E2BIG"),
+        "{big}"
+    );
+    assert!(declared.starts_with("HTTP/1.1 413"), "{declared}");
+}
+
+#[test]
 fn an_unref_timer_fires_but_does_not_keep_the_program_alive() {
     let output = run_with_internals("timer-unref.js");
 

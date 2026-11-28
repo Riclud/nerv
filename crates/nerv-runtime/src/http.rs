@@ -10,7 +10,7 @@ use std::sync::Arc;
 use bytes::Bytes;
 use futures_util::future::{Either, select};
 use http_body_util::combinators::BoxBody;
-use http_body_util::{BodyExt, Full, channel::Channel};
+use http_body_util::{BodyExt, Full, Limited, channel::Channel};
 use hyper::body::Incoming;
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
@@ -26,32 +26,24 @@ pub type ReplyBody = BoxBody<Bytes, Infallible>;
 pub struct Arrival {
     request: hyper::Request<Incoming>,
     reply: oneshot::Sender<hyper::Response<ReplyBody>>,
+    peer: SocketAddr,
+    max_body: u64,
 }
 
 // How many requests wait for JS before connections are made to wait too.
 const QUEUE: usize = 256;
 
-/// Listens on `hostname:port` (0 picks a free port) and gives `{ id, hostname, port }`.
-pub async fn listen(
-    resources: Arc<Resources>,
-    hostname: String,
-    port: u16,
-) -> Result<Value, OpError> {
-    let listener = tokio::net::TcpListener::bind((hostname.as_str(), port))
-        .await
-        .map_err(|error| crate::ops::io_error(error, "listen on", format!("{hostname}:{port}")))?;
+/// Takes the port at once, on the JS thread, so a server knows its port as soon as it is
+/// made (Bun's `serve` gives it back right away, `port: 0` included). Gives
+/// `{ id, hostname, port }`; the requests start coming once `serve` is called on the id.
+pub fn bind(resources: &Resources, hostname: &str, port: u16) -> Result<Value, OpError> {
+    let failed = |error| crate::ops::io_error(error, "listen on", format!("{hostname}:{port}"));
+    let listener = std::net::TcpListener::bind((hostname, port)).map_err(failed)?;
 
-    let address = listener
-        .local_addr()
-        .map_err(|error| crate::ops::io_error(error, "listen on", &hostname))?;
+    listener.set_nonblocking(true).map_err(failed)?;
 
-    let (queue, arrivals) = mpsc::channel(QUEUE);
-    let (open, closed) = watch::channel(());
-    let accepting = tokio::spawn(accept(listener, queue, open, closed.clone()));
-    let id = resources.add_stopping(
-        Resource::Listener(arrivals, closed),
-        accepting.abort_handle(),
-    );
+    let address = listener.local_addr().map_err(failed)?;
+    let id = resources.add(Resource::Bound(Some(listener)));
 
     Ok(Value::Object(vec![
         ("id".into(), Value::Number(id as f64)),
@@ -60,13 +52,33 @@ pub async fn listen(
     ]))
 }
 
-/// Takes connections until the task is stopped. It owns `_open`: once it is stopped, every
-/// holder of `closed` hears it, which is how connections and a waiting `next` learn of it.
+/// Starts taking requests on a bound port; a body over `max_body` bytes is refused with a
+/// 413. Gives the id `next` reads requests from.
+pub async fn serve(resources: Arc<Resources>, id: u64, max_body: u64) -> Result<Value, OpError> {
+    let bound = resources.take_bound(id).await?;
+
+    resources.close(id);
+
+    let listener = tokio::net::TcpListener::from_std(bound)
+        .map_err(|error| crate::ops::io_error(error, "listen on", "the bound port"))?;
+
+    let (queue, arrivals) = mpsc::channel(QUEUE);
+    let (open, closed) = watch::channel(());
+    let accepting = tokio::spawn(accept(listener, queue, open, closed.clone(), max_body));
+    let id = resources.add_stopping(
+        Resource::Listener(arrivals, closed),
+        accepting.abort_handle(),
+    );
+
+    Ok(Value::Number(id as f64))
+}
+
 async fn accept(
     listener: tokio::net::TcpListener,
     queue: mpsc::Sender<Arrival>,
     _open: watch::Sender<()>,
     closed: watch::Receiver<()>,
+    max_body: u64,
 ) {
     loop {
         // A connection that fails before it is accepted (too many open files) is skipped;
@@ -79,20 +91,27 @@ async fn accept(
         // a request on Linux.
         let _ = stream.set_nodelay(true);
 
-        tokio::spawn(serve(stream, peer, queue.clone(), closed.clone()));
+        tokio::spawn(connection(
+            stream,
+            peer,
+            queue.clone(),
+            closed.clone(),
+            max_body,
+        ));
     }
 }
 
-async fn serve(
+async fn connection(
     stream: tokio::net::TcpStream,
-    _peer: SocketAddr,
+    peer: SocketAddr,
     queue: mpsc::Sender<Arrival>,
     mut closed: watch::Receiver<()>,
+    max_body: u64,
 ) {
     let service = service_fn(move |request| {
         let queue = queue.clone();
 
-        async move { Ok::<_, Infallible>(answer(queue, request).await) }
+        async move { Ok::<_, Infallible>(answer(queue, request, peer, max_body).await) }
     });
 
     let mut connection =
@@ -111,10 +130,29 @@ async fn serve(
 async fn answer(
     queue: mpsc::Sender<Arrival>,
     request: hyper::Request<Incoming>,
+    peer: SocketAddr,
+    max_body: u64,
 ) -> hyper::Response<ReplyBody> {
-    let (reply, replied) = oneshot::channel();
+    // A body that says it is too big is refused before JS sees it; one that only turns out
+    // too big is cut off where it passes the limit.
+    let declared = request
+        .headers()
+        .get(hyper::header::CONTENT_LENGTH)
+        .and_then(|length| length.to_str().ok()?.parse::<u64>().ok());
 
-    if queue.send(Arrival { request, reply }).await.is_err() {
+    if declared.is_some_and(|length| length > max_body) {
+        return plain(413, "Payload Too Large");
+    }
+
+    let (reply, replied) = oneshot::channel();
+    let arrival = Arrival {
+        request,
+        reply,
+        peer,
+        max_body,
+    };
+
+    if queue.send(arrival).await.is_err() {
         return plain(503, "the server is closing");
     }
 
@@ -176,7 +214,10 @@ fn request_value(resources: &Resources, arrival: Arrival) -> Value {
     // Most requests have no body; then there is nothing to keep open for it.
     let body = match hyper::body::Body::is_end_stream(&body) {
         true => Value::Null,
-        false => Value::Number(resources.add(Resource::Incoming(body)) as f64),
+        false => Value::Number(resources.add(Resource::Incoming(Limited::new(
+            body,
+            arrival.max_body as usize,
+        ))) as f64),
     };
 
     let reply = resources.add(Resource::Reply(Some(arrival.reply)));
@@ -187,6 +228,25 @@ fn request_value(resources: &Resources, arrival: Arrival) -> Value {
         ("headers".into(), Value::Array(headers)),
         ("body".into(), body),
         ("reply".into(), Value::Number(reply as f64)),
+        (
+            "address".into(),
+            Value::String(arrival.peer.ip().to_string()),
+        ),
+        (
+            "peerPort".into(),
+            Value::Number(f64::from(arrival.peer.port())),
+        ),
+        (
+            "family".into(),
+            Value::String(
+                if arrival.peer.is_ipv4() {
+                    "IPv4"
+                } else {
+                    "IPv6"
+                }
+                .into(),
+            ),
+        ),
     ])
 }
 

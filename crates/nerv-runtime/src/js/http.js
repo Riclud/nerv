@@ -1,4 +1,4 @@
-import { op } from "nerv:internal/ops"
+import { op, opSync } from "nerv:internal/ops"
 import { bodySource, requestFrom } from "nerv:internal/fetch"
 
 // An HTTP server in the shape of Bun's and Deno's: `fetch(request)` gets a standard
@@ -37,19 +37,30 @@ const send = async (reply, response) => {
   }
 }
 
+// Where each request came from, for `server.requestIP(request)`.
+const peers = new WeakMap()
+
+// Bun's default limit on a request body.
+const MAX_BODY = 128 * 1024 * 1024
+
 export class Server {
-  #id
+  #bound
+  #id = null
+  #serving
   #hostname
   #port
   #stopped = false
   #finished
 
-  constructor(token, listening, handler, onError) {
+  constructor(token, bound, handler, onError, maxBody) {
     if (token !== CREATE) throw new TypeError("servers are made with serve()")
 
-    this.#id = listening.id
-    this.#hostname = listening.hostname
-    this.#port = listening.port
+    this.#bound = bound.id
+    this.#hostname = bound.hostname
+    this.#port = bound.port
+    this.#serving = op("http.serve", bound.id, maxBody).then((id) => {
+      this.#id = id
+    })
     this.#finished = this.#run(handler, onError)
   }
 
@@ -70,7 +81,14 @@ export class Server {
     return this.#finished
   }
 
+  /** Where the request came from: `{ address, port, family }`. */
+  requestIP(request) {
+    return peers.get(request) ?? null
+  }
+
   async #run(handler, onError) {
+    await this.#serving
+
     for (;;) {
       const arrived = await op("http.next", this.#id)
 
@@ -82,6 +100,8 @@ export class Server {
 
   async #handle(raw, handler, onError) {
     const request = requestFrom(raw)
+
+    peers.set(request, { address: raw.address, port: raw.peerPort, family: raw.family })
 
     let response
 
@@ -106,6 +126,7 @@ export class Server {
     if (this.#stopped) return
 
     this.#stopped = true
+    await this.#serving
     await op("res.close", this.#id)
     await this.#finished
   }
@@ -119,16 +140,19 @@ const CREATE = Symbol("create")
 
 /**
  * Listens on `hostname` (127.0.0.1 unless told) and `port` (0 for any free one) and
- * answers every request with `fetch(request, server)`.
+ * answers every request with `fetch(request, server)`. The port is taken at once, so
+ * `server.port` is known as soon as it returns; a body over `maxRequestBodySize` (128 MiB
+ * unless told) gets a 413.
  */
-export const serve = async ({ fetch: handler, port = 3000, hostname = "127.0.0.1", onError = undefined, signal = undefined } = {}) => {
+export const serve = (options = {}) => {
+  const { fetch: handler, port = 3000, hostname = "127.0.0.1", onError = undefined, signal = undefined, maxRequestBodySize = MAX_BODY } = options
+
   if (typeof handler !== "function") throw new TypeError("serve needs a fetch(request) function")
 
-  const listening = await op("http.listen", String(hostname), Number(port))
-  const server = new Server(CREATE, listening, handler, onError)
+  const bound = opSync("http.bind", String(hostname), Number(port))
+  const server = new Server(CREATE, bound, handler, onError, Number(maxRequestBodySize))
 
   signal?.addEventListener("abort", () => void server.stop(), { once: true })
 
   return server
 }
-

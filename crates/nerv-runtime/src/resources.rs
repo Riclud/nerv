@@ -12,8 +12,10 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 pub enum Resource {
     File(tokio::fs::File),
     Body(reqwest::Response),
-    /// The body of a request that came to the server.
-    Incoming(hyper::body::Incoming),
+    /// The body of a request that came to the server, cut off past the server's limit.
+    Incoming(http_body_util::Limited<hyper::body::Incoming>),
+    /// A port taken for a server that has not started taking requests yet.
+    Bound(Option<std::net::TcpListener>),
     /// The body of a reply the server sends in pieces.
     Outgoing(http_body_util::channel::Sender<bytes::Bytes>),
     /// Requests that came to a listener, and how it hears that it was closed.
@@ -103,6 +105,18 @@ impl Resources {
         }
 
         self.table().remove(&id).is_some()
+    }
+
+    pub async fn take_bound(&self, id: u64) -> Result<std::net::TcpListener, OpError> {
+        let slot = self.get(id)?;
+        let mut resource = slot.lock().await;
+
+        match &mut *resource {
+            Resource::Bound(listener) => listener
+                .take()
+                .ok_or_else(|| OpError::new("EBADF", "EBADF: the server is serving already")),
+            _ => Err(OpError::new("EBADF", "EBADF: that is not a bound port")),
+        }
     }
 
     pub fn set_launcher(&self, launcher: crate::worker::Launcher) {
@@ -432,6 +446,13 @@ async fn piece(resource: &mut Resource) -> Result<Option<Vec<u8>>, OpError> {
             };
 
             let frame = frame.map_err(|error| {
+                if error.is::<http_body_util::LengthLimitError>() {
+                    return OpError::new(
+                        "E2BIG",
+                        "E2BIG: the request body is over the server's limit",
+                    );
+                }
+
                 OpError::new(
                     "ECONNRESET",
                     format!("ECONNRESET: the request body broke off: {error}"),

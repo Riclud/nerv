@@ -39,11 +39,11 @@ pub fn start(
         "res.write" => Box::pin(write(resources, args.id(0)?, args.text_or_bytes(1)?)),
         "res.close" => Box::pin(close(resources, args.id(0)?)),
         "hash.sha256File" => Box::pin(sha256_file(args.string(0)?)),
-        "http.listen" => Box::pin(crate::http::listen(
-            resources,
-            args.string(0)?,
-            args.port(1)?,
-        )),
+        "http.serve" => {
+            let (id, max_body) = (args.id(0)?, args.number(1)?);
+
+            Box::pin(crate::http::serve(resources, id, max_body as u64))
+        }
         "http.next" => Box::pin(crate::http::next(resources, args.id(0)?)),
         "http.reply" => Box::pin(crate::http::reply(
             resources,
@@ -172,6 +172,8 @@ pub struct Host {
     hashes: crate::crypto::Hashes,
     databases: crate::sqlite::Databases,
     collators: crate::intl::Collators,
+    // The loop's resources, for the sync calls that make one (a server's port).
+    resources: std::cell::OnceCell<Arc<crate::resources::Resources>>,
     // In a worker: the way back to the parent, and the id of the parent's messages.
     parent: Option<std::sync::Mutex<tokio::sync::mpsc::UnboundedSender<crate::worker::Envelope>>>,
     inbox: std::cell::Cell<Option<u64>>,
@@ -215,6 +217,7 @@ impl Host {
             collators: crate::intl::Collators::default(),
             parent: None,
             inbox: std::cell::Cell::new(None),
+            resources: std::cell::OnceCell::new(),
         })
     }
 
@@ -235,6 +238,18 @@ impl Host {
             parent: Some(std::sync::Mutex::new(outbox)),
             ..Self::new(script, Vec::new())?
         })
+    }
+
+    /// Lets the sync calls reach the event loop's resources.
+    pub fn attach(&self, event_loop: &crate::EventLoop) {
+        let _ = self.resources.set(event_loop.resources());
+    }
+
+    fn loop_resources(&self) -> Result<&crate::resources::Resources, OpError> {
+        self.resources
+            .get()
+            .map(|resources| resources.as_ref())
+            .ok_or_else(|| OpError::new("ENOSYS", "ENOSYS: the host has no event loop"))
     }
 
     /// Gives the worker its parent's messages, as the resource `id` of its event loop.
@@ -340,6 +355,9 @@ impl SyncOps for Host {
             "process.platform" => Ok(platform()),
             "process.terminals" => Ok(terminals()),
             "process.signal" => signal_process(args.id(0)?, args.count(1)?),
+            "http.bind" => {
+                crate::http::bind(self.loop_resources()?, &args.string(0)?, args.port(1)?)
+            }
             "worker.inbox" => Ok(self
                 .inbox
                 .get()

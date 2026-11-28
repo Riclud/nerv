@@ -197,6 +197,10 @@ impl EventLoop {
             .is_some_and(|stop| stop.load(std::sync::atomic::Ordering::Relaxed))
     }
 
+    pub fn resources(&self) -> Arc<Resources> {
+        self.resources.clone()
+    }
+
     /// Lets scripts on this loop start workers.
     pub fn set_launcher(&self, launcher: crate::worker::Launcher) {
         self.resources.set_launcher(launcher);
