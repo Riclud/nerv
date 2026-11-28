@@ -9,7 +9,7 @@ use nerv_engine::{Completion, OpCall, OpError, Scheduler};
 use rquickjs::function::Rest;
 use rquickjs::module::{Declarations, Exports, ModuleDef};
 use rquickjs::{
-    Ctx, Error, Exception, Function, Object, Persistent, Promise, Result, TypedArray, Value,
+    Array, Ctx, Error, Exception, Function, Object, Persistent, Promise, Result, TypedArray, Value,
 };
 
 /// The built-in module that exports `op`; the runtime's own modules import it.
@@ -75,7 +75,7 @@ fn call_op<'js>(ctx: Ctx<'js>, args: Rest<Value<'js>>) -> Result<Promise<'js>> {
 
     let name = name.to_string()?;
     let args = args
-        .map(|arg| to_op_value(&ctx, arg))
+        .map(|arg| to_op_value(&ctx, arg, 0))
         .collect::<Result<Vec<_>>>()?;
     let (promise, resolve, reject) = Promise::new(&ctx)?;
 
@@ -128,7 +128,13 @@ pub fn settle(ctx: &Ctx<'_>, ops: &SharedOps, completions: Vec<Completion>) -> R
     Ok(())
 }
 
-fn to_op_value<'js>(ctx: &Ctx<'js>, value: Value<'js>) -> Result<nerv_engine::Value> {
+/// Arrays and objects nest only this deep, which also stops a value that contains itself.
+const MAX_DEPTH: usize = 64;
+
+const UNSUPPORTED: &str = "op arguments are undefined, null, booleans, numbers, strings, \
+    Uint8Arrays, arrays and plain objects";
+
+fn to_op_value<'js>(ctx: &Ctx<'js>, value: Value<'js>, depth: usize) -> Result<nerv_engine::Value> {
     if value.is_undefined() {
         return Ok(nerv_engine::Value::Undefined);
     }
@@ -149,17 +155,58 @@ fn to_op_value<'js>(ctx: &Ctx<'js>, value: Value<'js>) -> Result<nerv_engine::Va
         return Ok(nerv_engine::Value::String(text.to_string()?));
     }
 
-    if let Ok(bytes) = TypedArray::<u8>::from_value(value) {
+    if let Ok(bytes) = TypedArray::<u8>::from_value(value.clone()) {
         // SAFETY: the bytes are copied out at once, and no JS runs while the slice lives.
         let copied = unsafe { bytes.as_bytes() }.unwrap_or_default().to_vec();
 
         return Ok(nerv_engine::Value::Bytes(copied));
     }
 
-    Err(Exception::throw_type(
-        ctx,
-        "op arguments are undefined, null, booleans, numbers, strings or Uint8Arrays",
-    ))
+    if depth >= MAX_DEPTH {
+        return Err(Exception::throw_type(
+            ctx,
+            "op arguments are nested too deep",
+        ));
+    }
+
+    if let Some(array) = value.as_array() {
+        let items = array
+            .iter::<Value>()
+            .map(|item| to_op_value(ctx, item?, depth + 1))
+            .collect::<Result<Vec<_>>>()?;
+
+        return Ok(nerv_engine::Value::Array(items));
+    }
+
+    if let Some(object) = value.as_object()
+        && is_plain(ctx, object)?
+    {
+        let entries = object
+            .props::<String, Value>()
+            .map(|entry| {
+                let (key, item) = entry?;
+
+                Ok((key, to_op_value(ctx, item, depth + 1)?))
+            })
+            .collect::<Result<Vec<_>>>()?;
+
+        return Ok(nerv_engine::Value::Object(entries));
+    }
+
+    Err(Exception::throw_type(ctx, UNSUPPORTED))
+}
+
+/// A plain object has `Object.prototype` or nothing above it; functions, Maps and class
+/// instances do not.
+fn is_plain<'js>(ctx: &Ctx<'js>, object: &Object<'js>) -> Result<bool> {
+    let Some(prototype) = object.get_prototype() else {
+        return Ok(true);
+    };
+
+    let constructor: Object = ctx.globals().get("Object")?;
+    let standard: Object = constructor.get("prototype")?;
+
+    Ok(prototype == standard)
 }
 
 fn from_op_value<'js>(ctx: &Ctx<'js>, value: nerv_engine::Value) -> Result<Value<'js>> {
@@ -172,6 +219,24 @@ fn from_op_value<'js>(ctx: &Ctx<'js>, value: nerv_engine::Value) -> Result<Value
         Op::Number(number) => Value::new_number(ctx.clone(), number),
         Op::String(text) => rquickjs::String::from_str(ctx.clone(), &text)?.into_value(),
         Op::Bytes(bytes) => TypedArray::<u8>::new(ctx.clone(), bytes)?.into_value(),
+        Op::Array(items) => {
+            let array = Array::new(ctx.clone())?;
+
+            for (index, item) in items.into_iter().enumerate() {
+                array.set(index, from_op_value(ctx, item)?)?;
+            }
+
+            array.into_value()
+        }
+        Op::Object(entries) => {
+            let object = Object::new(ctx.clone())?;
+
+            for (key, item) in entries {
+                object.set(key, from_op_value(ctx, item)?)?;
+            }
+
+            object.into_value()
+        }
     };
 
     Ok(value)
@@ -186,4 +251,141 @@ fn op_error<'js>(ctx: &Ctx<'js>, error: OpError) -> Result<Value<'js>> {
     }
 
     Ok(object.into_value())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    use std::time::Duration;
+
+    use nerv_engine::{Completion, Engine, Modules, OpCall, Scheduler, Stream, Value};
+
+    use crate::{Embedding, QuickJs};
+
+    const SCRIPT: &str = r#"
+        import { op } from "nerv:internal/ops";
+
+        op("in", {
+          b: 1,
+          a: [true, null, "s", new Uint8Array([1, 2]), undefined],
+          nested: { deep: [[]] },
+          bare: Object.create(null),
+        });
+        op("out").then((value) => console.log(JSON.stringify(value), value.list instanceof Array));
+
+        const refused = [() => {}, new Map(), new (class A {})(), new Date(), Symbol("s")];
+        const cycle = {};
+
+        cycle.self = cycle;
+        refused.push(cycle);
+
+        for (const value of refused) {
+          try {
+            op("refused", value);
+          } catch (error) {
+            console.log(error.name);
+          }
+        }
+    "#;
+
+    struct Script;
+
+    impl Modules for Script {
+        fn resolve(&self, _base: &str, specifier: &str) -> Result<String, String> {
+            Ok(specifier.to_string())
+        }
+
+        fn load(&self, _name: &str) -> Result<String, String> {
+            Ok(SCRIPT.to_string())
+        }
+
+        fn original_position(&self, _name: &str, _line: u32, _column: u32) -> Option<(u32, u32)> {
+            None
+        }
+    }
+
+    #[derive(Default)]
+    struct Recorder(RefCell<Vec<OpCall>>);
+
+    impl Scheduler for Recorder {
+        fn set_timer(&self, _id: u64, _delay: Duration, _repeat: bool) {}
+
+        fn clear_timer(&self, _id: u64) {}
+
+        fn start_op(&self, call: OpCall) {
+            self.0.borrow_mut().push(call);
+        }
+    }
+
+    #[test]
+    fn arrays_and_plain_objects_cross_both_ways() {
+        let lines = Rc::new(RefCell::new(Vec::new()));
+        let recorder = Rc::new(Recorder::default());
+        let sink = lines.clone();
+        let mut engine = QuickJs::new(Embedding {
+            output: Rc::new(move |stream, text| {
+                assert_eq!(stream, Stream::Out);
+                sink.borrow_mut().push(text.to_string());
+            }),
+            modules: Rc::new(Script),
+            scheduler: recorder.clone(),
+        })
+        .expect("the engine starts");
+
+        engine.run_main("main").expect("the script runs");
+
+        let calls = recorder.0.borrow().clone();
+
+        assert_eq!(calls.len(), 2);
+        assert_eq!(
+            calls[0].args,
+            [Value::Object(vec![
+                ("b".into(), Value::Number(1.0)),
+                (
+                    "a".into(),
+                    Value::Array(vec![
+                        Value::Bool(true),
+                        Value::Null,
+                        Value::String("s".into()),
+                        Value::Bytes(vec![1, 2]),
+                        Value::Undefined,
+                    ])
+                ),
+                (
+                    "nested".into(),
+                    Value::Object(vec![(
+                        "deep".into(),
+                        Value::Array(vec![Value::Array(vec![])])
+                    )])
+                ),
+                ("bare".into(), Value::Object(vec![])),
+            ])]
+        );
+
+        let reply = Value::Object(vec![
+            ("z".into(), Value::Number(1.0)),
+            (
+                "list".into(),
+                Value::Array(vec![Value::String("x".into()), Value::Null]),
+            ),
+            ("a".into(), Value::Object(vec![])),
+        ]);
+
+        engine
+            .complete_ops(vec![Completion {
+                id: calls[1].id,
+                result: Ok(reply),
+            }])
+            .expect("the reply settles");
+
+        assert_eq!(
+            *lines.borrow(),
+            ["TypeError"; 6]
+                .into_iter()
+                .map(String::from)
+                .chain([r#"{"z":1,"list":["x",null],"a":{}} true"#.to_string()])
+                .collect::<Vec<_>>()
+        );
+    }
 }

@@ -52,7 +52,7 @@ pub trait Modules {
 }
 
 /// A value copied between JS and the runtime. Buffers shared without copying come later,
-/// when there is a real workload to measure them on.
+/// when there is a real workload to measure them on. Objects keep their key order.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Value {
     Undefined,
@@ -61,6 +61,8 @@ pub enum Value {
     Number(f64),
     String(String),
     Bytes(Vec<u8>),
+    Array(Vec<Value>),
+    Object(Vec<(String, Value)>),
 }
 
 /// An op that failed; JS sees an `Error` with this `code` (like Node's `ENOENT`).
