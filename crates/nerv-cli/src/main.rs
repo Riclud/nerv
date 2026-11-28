@@ -46,12 +46,21 @@ fn start(host: &Rc<Host>) -> Result<(QuickJs, Rc<EventLoop>), ScriptError> {
     let event_loop = Rc::new(EventLoop::new());
     let engine = QuickJs::new(Embedding {
         output: terminal(),
-        modules: Rc::new(FileModules::new()),
+        modules: Rc::new(modules()),
         scheduler: event_loop.clone(),
         sync_ops: host.clone(),
     })?;
 
     Ok((engine, event_loop))
+}
+
+/// `NERV_EXPOSE_INTERNALS=1` lets scripts import `nerv:internal/*`, for nerv's own tests.
+fn modules() -> FileModules {
+    if std::env::var_os("NERV_EXPOSE_INTERNALS").is_some_and(|value| value == "1") {
+        return FileModules::exposing_internals();
+    }
+
+    FileModules::new()
 }
 
 /// Prints to stdout and stderr; a closed pipe (`nerv run x | head`) is not an error.

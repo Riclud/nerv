@@ -23,7 +23,7 @@ impl Resolver for HostResolver {
         name: &str,
         _attributes: Option<ImportAttributes<'js>>,
     ) -> Result<String> {
-        // The door to the runtime belongs to the engine, so the engine answers for it.
+        // The door to the runtime belongs to the engine, so the engine loads it.
         let engine_owned = [
             crate::ops::MODULE,
             crate::globals::MODULE,
@@ -32,13 +32,17 @@ impl Resolver for HostResolver {
             crate::timers::MODULE,
         ];
 
+        // The runtime still decides who may import them.
+        let resolved = self
+            .0
+            .resolve(base, name)
+            .map_err(|message| Error::new_resolving_message(base, name, message))?;
+
         if engine_owned.contains(&name) {
             return Ok(name.to_string());
         }
 
-        self.0
-            .resolve(base, name)
-            .map_err(|message| Error::new_resolving_message(base, name, message))
+        Ok(resolved)
     }
 }
 

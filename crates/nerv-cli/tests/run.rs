@@ -23,6 +23,15 @@ fn run(name: &str) -> Output {
     nerv(&["run", script(name).to_str().unwrap()])
 }
 
+/// Runs a script that reaches into `nerv:internal/*`, which only nerv's own tests may.
+fn run_with_internals(name: &str) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_nerv"))
+        .args(["run", script(name).to_str().unwrap()])
+        .env("NERV_EXPOSE_INTERNALS", "1")
+        .output()
+        .expect("nerv starts")
+}
+
 /// Runs a script with a fresh directory as its working directory, so it can use relative
 /// paths and leave nothing behind. `prepare` sets up what the script finds there.
 fn run_in_temp_dir(name: &str, prepare: impl FnOnce(&Path)) -> Output {
@@ -168,6 +177,19 @@ fn bare_imports_are_refused_for_now() {
 }
 
 #[test]
+fn scripts_cannot_import_the_internal_modules() {
+    let output = run("unknown-op.js");
+
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        text(&output.stderr)
+            .contains("'nerv:internal/ops' is internal to nerv; use the public nerv:* modules"),
+        "{}",
+        text(&output.stderr)
+    );
+}
+
+#[test]
 fn timers_and_microtasks_run_in_node_order() {
     let output = run("timers.js");
 
@@ -239,7 +261,7 @@ fn files_are_read_through_the_loop() {
 
 #[test]
 fn an_unknown_op_rejects_with_enosys() {
-    let output = run("unknown-op.js");
+    let output = run_with_internals("unknown-op.js");
 
     assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
     assert_eq!(
@@ -250,7 +272,7 @@ fn an_unknown_op_rejects_with_enosys() {
 
 #[test]
 fn an_unknown_sync_op_throws_enosys() {
-    let output = run("unknown-sync-op.js");
+    let output = run_with_internals("unknown-sync-op.js");
 
     assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
     assert_eq!(
@@ -355,7 +377,7 @@ fn console_formats_values_like_node() {
 
 #[test]
 fn an_unref_timer_fires_but_does_not_keep_the_program_alive() {
-    let output = run("timer-unref.js");
+    let output = run_with_internals("timer-unref.js");
 
     assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
     assert_eq!(
@@ -903,7 +925,7 @@ fn files_are_opened_and_read_and_written_in_pieces() {
 
 #[test]
 fn a_cancelled_op_is_forgotten_and_the_loop_still_ends() {
-    let output = run("op-cancel.js");
+    let output = run_with_internals("op-cancel.js");
 
     assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
     assert_eq!(

@@ -33,20 +33,44 @@ pub const PRELUDE: &str = "nerv:prelude";
 /// evaluating, then runs the tests it registered. The name is this prefix and the file path.
 pub const TEST_ENTRY: &str = "nerv:test-entry:";
 
+/// Modules only nerv's own modules may import; what is in them can change at any time.
+const INTERNAL: &str = "nerv:internal/";
+
 #[derive(Default)]
 pub struct FileModules {
     // Source maps of compiled modules, kept to point stack frames back at the source.
     maps: RefCell<HashMap<String, SourceMap<'static>>>,
+    // Lets scripts import the internal modules too; nerv's own tests need it.
+    expose_internals: bool,
 }
 
 impl FileModules {
     pub fn new() -> Self {
         Self::default()
     }
+
+    /// Modules whose scripts may import `nerv:internal/*`, as nerv's own modules do.
+    pub fn exposing_internals() -> Self {
+        Self {
+            expose_internals: true,
+            ..Self::default()
+        }
+    }
 }
 
 impl Modules for FileModules {
     fn resolve(&self, base: &str, specifier: &str) -> Result<String, String> {
+        if specifier.starts_with(INTERNAL) {
+            if !base.starts_with("nerv:") && !self.expose_internals {
+                return Err(format!(
+                    "'{specifier}' is internal to nerv; use the public nerv:* modules"
+                ));
+            }
+
+            // Some of them belong to the engine, which loads them by this name.
+            return Ok(specifier.to_string());
+        }
+
         if let Some((name, _)) = builtin(specifier) {
             return Ok(name.to_string());
         }
