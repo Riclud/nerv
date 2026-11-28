@@ -12,6 +12,7 @@ use nerv_engine::{Engine, ScriptError};
 
 pub use event_loop::EventLoop;
 pub use modules::FileModules;
+pub use ops::Host;
 
 #[derive(Debug)]
 pub enum RunError {

@@ -231,6 +231,17 @@ fn an_unknown_op_rejects_with_enosys() {
 }
 
 #[test]
+fn an_unknown_sync_op_throws_enosys() {
+    let output = run("unknown-sync-op.js");
+
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert_eq!(
+        text(&output.stdout),
+        "ENOSYS there is no op called no.such.op\n"
+    );
+}
+
+#[test]
 fn modules_know_their_url_and_whether_they_are_main() {
     let output = run("meta.js");
 

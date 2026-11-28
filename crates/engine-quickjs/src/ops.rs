@@ -1,11 +1,13 @@
 //! `op(name, ...args)`: the one door from JS into the runtime. It returns a promise and
 //! remembers how to settle it; the runtime does the work elsewhere and answers later.
+//! `opSync(name, ...args)` is the same door for calls that are instant: it returns the
+//! value, or throws the same kind of error a rejected op carries.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use nerv_engine::{Completion, OpCall, OpError, Scheduler};
+use nerv_engine::{Completion, OpCall, OpError, Scheduler, SyncOps};
 use rquickjs::function::Rest;
 use rquickjs::module::{Declarations, Exports, ModuleDef};
 use rquickjs::{
@@ -38,16 +40,26 @@ impl Ops {
 pub struct OpsUserData {
     ops: SharedOps,
     scheduler: Rc<dyn Scheduler>,
+    sync_ops: Rc<dyn SyncOps>,
 }
 
 unsafe impl<'js> rquickjs::JsLifetime<'js> for OpsUserData {
     type Changed<'to> = OpsUserData;
 }
 
-pub fn install(ctx: &Ctx<'_>, ops: SharedOps, scheduler: Rc<dyn Scheduler>) -> Result<()> {
-    ctx.store_userdata(OpsUserData { ops, scheduler })
-        .map(|_| ())
-        .map_err(|_| Error::new_loading_message(MODULE, "ops were installed twice"))
+pub fn install(
+    ctx: &Ctx<'_>,
+    ops: SharedOps,
+    scheduler: Rc<dyn Scheduler>,
+    sync_ops: Rc<dyn SyncOps>,
+) -> Result<()> {
+    ctx.store_userdata(OpsUserData {
+        ops,
+        scheduler,
+        sync_ops,
+    })
+    .map(|_| ())
+    .map_err(|_| Error::new_loading_message(MODULE, "ops were installed twice"))
 }
 
 pub struct OpsModule;
@@ -55,12 +67,17 @@ pub struct OpsModule;
 impl ModuleDef for OpsModule {
     fn declare(declarations: &Declarations) -> Result<()> {
         declarations.declare("op")?;
+        declarations.declare("opSync")?;
 
         Ok(())
     }
 
     fn evaluate<'js>(ctx: &Ctx<'js>, exports: &Exports<'js>) -> Result<()> {
         exports.export("op", Function::new(ctx.clone(), call_op)?.with_name("op")?)?;
+        exports.export(
+            "opSync",
+            Function::new(ctx.clone(), call_sync)?.with_name("opSync")?,
+        )?;
 
         Ok(())
     }
@@ -102,6 +119,28 @@ fn call_op<'js>(ctx: Ctx<'js>, args: Rest<Value<'js>>) -> Result<Promise<'js>> {
     data.scheduler.start_op(OpCall { id, name, args });
 
     Ok(promise)
+}
+
+fn call_sync<'js>(ctx: Ctx<'js>, args: Rest<Value<'js>>) -> Result<Value<'js>> {
+    let mut args = args.0.into_iter();
+
+    let Some(name) = args.next().and_then(|name| name.as_string().cloned()) else {
+        return Err(Exception::throw_type(&ctx, "opSync needs a name"));
+    };
+
+    let name = name.to_string()?;
+    let args = args
+        .map(|arg| to_op_value(&ctx, arg, 0))
+        .collect::<Result<Vec<_>>>()?;
+
+    let data = ctx
+        .userdata::<OpsUserData>()
+        .ok_or_else(|| Exception::throw_internal(&ctx, "ops are not installed"))?;
+
+    match data.sync_ops.call_sync(&name, args) {
+        Ok(value) => from_op_value(&ctx, value),
+        Err(error) => Err(ctx.throw(op_error(&ctx, error)?)),
+    }
 }
 
 /// Settles the promise of every completion; called inside one engine turn.
@@ -259,12 +298,14 @@ mod tests {
     use std::rc::Rc;
     use std::time::Duration;
 
-    use nerv_engine::{Completion, Engine, Modules, OpCall, Scheduler, Stream, Value};
+    use nerv_engine::{
+        Completion, Engine, Modules, OpCall, OpError, Scheduler, Stream, SyncOps, Value,
+    };
 
     use crate::{Embedding, QuickJs};
 
     const SCRIPT: &str = r#"
-        import { op } from "nerv:internal/ops";
+        import { op, opSync } from "nerv:internal/ops";
 
         op("in", {
           b: 1,
@@ -273,6 +314,14 @@ mod tests {
           bare: Object.create(null),
         });
         op("out").then((value) => console.log(JSON.stringify(value), value.list instanceof Array));
+
+        console.log(JSON.stringify(opSync("echo", [1, "two"], new Uint8Array([3]))));
+
+        try {
+          opSync("fail");
+        } catch (error) {
+          console.log(error instanceof Error, error.code, error.message);
+        }
 
         const refused = [() => {}, new Map(), new (class A {})(), new Date(), Symbol("s")];
         const cycle = {};
@@ -288,6 +337,17 @@ mod tests {
           }
         }
     "#;
+
+    struct Echo;
+
+    impl SyncOps for Echo {
+        fn call_sync(&self, name: &str, args: Vec<Value>) -> Result<Value, OpError> {
+            match name {
+                "echo" => Ok(Value::Array(args)),
+                _ => Err(OpError::new("ENOSYS", "no such sync op")),
+            }
+        }
+    }
 
     struct Script;
 
@@ -330,6 +390,7 @@ mod tests {
             }),
             modules: Rc::new(Script),
             scheduler: recorder.clone(),
+            sync_ops: Rc::new(Echo),
         })
         .expect("the engine starts");
 
@@ -381,11 +442,14 @@ mod tests {
 
         assert_eq!(
             *lines.borrow(),
-            ["TypeError"; 6]
-                .into_iter()
-                .map(String::from)
-                .chain([r#"{"z":1,"list":["x",null],"a":{}} true"#.to_string()])
-                .collect::<Vec<_>>()
+            [
+                r#"[[1,"two"],{"0":3}]"#.to_string(),
+                "true ENOSYS no such sync op".to_string()
+            ]
+            .into_iter()
+            .chain(["TypeError"; 6].map(String::from))
+            .chain([r#"{"z":1,"list":["x",null],"a":{}} true"#.to_string()])
+            .collect::<Vec<_>>()
         );
     }
 }

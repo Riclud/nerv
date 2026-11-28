@@ -110,6 +110,14 @@ pub trait Scheduler {
     fn start_op(&self, call: OpCall);
 }
 
+/// Instant runtime calls: `opSync(name, ...args)` in JS. It is a trait of its own because
+/// nothing here is scheduled: the answer is there before the call returns, so it does not
+/// belong with the timers and async ops of `Scheduler`.
+pub trait SyncOps {
+    /// Answers the call at once. JS sees a thrown `Error` with the `code` of an `OpError`.
+    fn call_sync(&self, name: &str, args: Vec<Value>) -> Result<Value, OpError>;
+}
+
 /// What an engine has to give the runtime: the main module, then callbacks when the loop
 /// says so. Every call runs the microtasks it queued before returning.
 pub trait Engine {

@@ -11,7 +11,7 @@ mod timers;
 
 use std::rc::Rc;
 
-use nerv_engine::{Completion, Engine, Modules, Output, Scheduler, ScriptError};
+use nerv_engine::{Completion, Engine, Modules, Output, Scheduler, ScriptError, SyncOps};
 use rquickjs::promise::PromiseState;
 use rquickjs::{Context, Ctx, Error, Persistent, Promise, Runtime, Value};
 
@@ -24,6 +24,7 @@ pub struct Embedding {
     pub output: Output,
     pub modules: Rc<dyn Modules>,
     pub scheduler: Rc<dyn Scheduler>,
+    pub sync_ops: Rc<dyn SyncOps>,
 }
 
 pub struct QuickJs {
@@ -43,6 +44,7 @@ impl QuickJs {
             output,
             modules,
             scheduler,
+            sync_ops,
         } = embedding;
 
         let runtime = Runtime::new().map_err(engine_error)?;
@@ -63,7 +65,7 @@ impl QuickJs {
                 .and_then(|()| text::install(&ctx))
                 .and_then(|()| globals::install(&ctx, modules.clone()))
                 .and_then(|()| timers::install(&ctx, timers.clone(), scheduler.clone()))
-                .and_then(|()| ops::install(&ctx, ops.clone(), scheduler))
+                .and_then(|()| ops::install(&ctx, ops.clone(), scheduler, sync_ops))
                 .map_err(|err| failure(&ctx, err, modules.as_ref()))
         })?;
 

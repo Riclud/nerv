@@ -8,7 +8,7 @@ use std::pin::Pin;
 use std::sync::OnceLock;
 use std::time::{Duration, SystemTime};
 
-use nerv_engine::{OpError, Value};
+use nerv_engine::{OpError, SyncOps, Value};
 use tokio::io::AsyncWriteExt;
 
 pub type OpFuture = Pin<Box<dyn Future<Output = Result<Value, OpError>> + Send>>;
@@ -40,15 +40,30 @@ pub fn start(name: &str, args: Vec<Value>) -> Result<OpFuture, OpError> {
             args.pairs(2)?,
             args.body(3)?,
         )),
-        _ => {
-            return Err(OpError::new(
-                "ENOSYS",
-                format!("there is no op called {name}"),
-            ));
-        }
+        _ => return Err(no_such_op(name)),
     };
 
     Ok(future)
+}
+
+/// What the runtime answers on the spot: the sync ops (`opSync` in JS).
+#[derive(Default)]
+pub struct Host;
+
+impl Host {
+    pub fn new() -> Self {
+        Self
+    }
+}
+
+impl SyncOps for Host {
+    fn call_sync(&self, name: &str, _args: Vec<Value>) -> Result<Value, OpError> {
+        Err(no_such_op(name))
+    }
+}
+
+fn no_such_op(name: &str) -> OpError {
+    OpError::new("ENOSYS", format!("there is no op called {name}"))
 }
 
 /// The arguments of one op call, taken out one by one with their types checked.

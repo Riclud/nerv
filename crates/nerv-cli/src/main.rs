@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use engine_quickjs::{Embedding, QuickJs};
 use nerv_engine::{Output, Stream};
-use nerv_runtime::{EventLoop, FileModules};
+use nerv_runtime::{EventLoop, FileModules, Host};
 
 const USAGE: &str = "usage: nerv run <file>";
 
@@ -29,6 +29,7 @@ fn run(file: &Path) -> ExitCode {
         output: terminal(),
         modules: Rc::new(FileModules::new()),
         scheduler: event_loop.clone(),
+        sync_ops: Rc::new(Host::new()),
     };
 
     let mut engine = match QuickJs::new(embedding) {
