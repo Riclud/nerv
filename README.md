@@ -299,7 +299,7 @@ const server = await serve({
   },
 })
 
-console.log(`listening on ${server.url}`)
+console.log(`listening on ${server.url}`) // the port is known at once
 await server.finished // or server.stop()
 ```
 
@@ -307,7 +307,9 @@ The handler gets a standard `Request` and gives a `Response` (or a promise of on
 `ReadableStream` body is sent a piece at a time, and a request body is read in pieces as
 it comes. Requests are handled at the same time. A handler that throws gets a 500, or
 what `onError(error)` gives. `stop()` takes no new connections and lets the ones in
-flight finish; a `signal` stops the server too. HTTP/1.1 only, served by hyper.
+flight finish; a `signal` stops the server too. `server.requestIP(request)` says where a
+request came from, and a body over `maxRequestBodySize` (128 MiB unless told) gets a 413.
+HTTP/1.1 only, served by hyper. `Bun.serve` is this server.
 
 With 64 clients on one machine it answers about 24k requests a second, against 23k to 32k
 for Node and 50k for Bun.
