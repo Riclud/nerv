@@ -359,7 +359,10 @@ console.log(response.status, await response.json())
 Redirects are followed, and `fetch` resolves once the headers are in. The body waits in the
 runtime: `response.body` is a `ReadableStream` of the pieces as they arrive, and `text()`,
 `json()`, `bytes()` and `arrayBuffer()` read it whole in one go. A response nobody reads is
-let go when it is collected. A network failure rejects with `TypeError("fetch failed")` whose `cause` has
+let go when it is collected. A body may be text, bytes, a `Blob`, `FormData`,
+`URLSearchParams` or a `ReadableStream`, which goes out a piece at a time as it is written;
+`fetch(request)` passes a request's body on as a stream, so a server can proxy one
+unread. A network failure rejects with `TypeError("fetch failed")` whose `cause` has
 the `code` (`ECONNREFUSED`, `ENOTFOUND`, ...).
 
 Pass `signal` to cancel a request or give it a time limit:
