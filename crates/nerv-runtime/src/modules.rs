@@ -42,6 +42,7 @@ const BUILTINS: &[(&str, &str)] = &[
     ("node:crypto", include_str!("js/node/crypto.js")),
     ("node:module", include_str!("js/node/module.js")),
     ("node:tty", include_str!("js/node/tty.js")),
+    ("node:readline", include_str!("js/node/readline.js")),
     ("node:process", include_str!("js/node/process.js")),
     ("node:assert", include_str!("js/node/assert.js")),
     (
