@@ -19,6 +19,14 @@ macro_rules! say {
 const SKIPPED_DIRS: [&str; 3] = ["node_modules", "target", ".git"];
 
 pub fn run(paths: &[String]) -> ExitCode {
+    // Tests run in UTC unless TZ says otherwise, as under bun test, so a date in a test
+    // reads the same on every machine.
+    if std::env::var_os("TZ").is_none() {
+        // SAFETY: nothing else runs yet; no thread has been started that reads the
+        // environment.
+        unsafe { std::env::set_var("TZ", "UTC") };
+    }
+
     let roots: Vec<PathBuf> = match paths {
         [] => vec![PathBuf::from(".")],
         _ => paths.iter().map(PathBuf::from).collect(),
