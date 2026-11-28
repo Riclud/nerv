@@ -31,13 +31,48 @@ gives `module.exports` as the default and the names found in its code (`exports.
 `module.exports = { x }`, `Object.defineProperty(exports, "x", ...)`, re-exported requires)
 as named exports. `require` of an ES module fails with `ERR_REQUIRE_ESM`.
 
-Node's own modules (`fs`, `path`, `util`, ...) are not here: `node:*` imports are refused,
-and `require` of one fails with `MODULE_NOT_FOUND`. A global `process` is there for
-packages that read it: `env`, `argv`, `platform`, `arch`, `pid`, `cwd()`, `exit()`,
-`nextTick()` and `hrtime()`; scripts should import `nerv:process`.
+`require` of an ES module without top-level await gives its namespace, as in Node 22.
 
-What was tried: `css-select`, `node-html-parser`, `source-map`, `drizzle-orm` and `react`
-work; `react-dom/server` and `typescript` stop at `util` and `fs`.
+### Node's modules
+
+nerv has copies of the parts of Node's modules that packages use, as `node:path` and plain
+`path` alike (a module of Node wins over a package of the same name, as in Node). Each one
+is checked against Node 26: the test prints the same thing on both.
+
+- `path`: POSIX, with Node's algorithms; `path.win32` is the same object for now.
+- `util`: `format` and `inspect` (nerv's console), `promisify`, `callbackify`,
+  `inherits`, `deprecate`, `types`, `isDeepStrictEqual`, `TextEncoder`/`TextDecoder`.
+- `events`: `EventEmitter` with Node's order and error rules, and `once`.
+- `os`: `EOL`, `platform`, `arch`, `type`, `homedir`, `tmpdir`, `availableParallelism`.
+- `buffer`: `Buffer` (also a global) with utf8, hex, base64, base64url, latin1, ascii and
+  utf16le, slices over the same memory, numbers read and written.
+- `fs` and `fs/promises`: the `*Sync` functions, the promises and the callbacks, with
+  `Stats` and `Dirent`. The `*Sync` ones block as in Node; `nerv:fs` never does. No
+  streams or watching yet.
+- `crypto`: `createHash` and `createHmac` (sha1, sha256, sha384, sha512; no md5),
+  `hash`, `randomBytes`, `randomInt`, `randomUUID`, `timingSafeEqual`.
+- `url`: `URL`, `URLSearchParams`, `fileURLToPath`, `pathToFileURL`.
+
+The others (`http`, `stream`, `child_process`, ...) are not here yet: an import of one
+fails, and `require` of one fails with `MODULE_NOT_FOUND`, which code that only tries them
+expects.
+
+A global `process` is there for packages that read it: `env`, `argv`, `platform`, `arch`,
+`pid`, `cwd()`, `exit()`, `nextTick()`, `hrtime()`, and `stdout`/`stderr` with `write` and
+`isTTY`; scripts should import `nerv:process`.
+
+What was tried: `css-select`, `node-html-parser`, `source-map`, `drizzle-orm`, `react`
+and the TypeScript compiler work (`transpileModule` in 0.6 s, against 0.3 s on Node and
+Bun: QuickJS has no JIT to parse 9 MB of code with). `react-dom/server` stops at `stream`,
+`async_hooks` and md5.
+
+### Web globals
+
+Besides `fetch`, `AbortController`, `ReadableStream` and the rest above: `URL` and
+`URLSearchParams` (parsed by the `url` crate, which follows the WHATWG standard),
+`crypto.getRandomValues` and `crypto.randomUUID`, `structuredClone`, `CustomEvent`,
+`navigator`, `global`, `setImmediate`. Not there: `Intl` and `WebAssembly` (QuickJS has
+neither), `Blob`, `FormData`, `Request`, writable and transform streams.
 
 `nerv:internal/*` modules are nerv's own and cannot be imported.
 

@@ -42,8 +42,9 @@ needs abstracting shows up once there is a second engine, not before.
 10. **Node's modules, the common part.** `path`, `util` (`format`, `inspect`,
     `promisify`, `TextEncoder`), `events`, `buffer`, `os`, and `fs` over `nerv:fs`: what
     `react-dom/server` and `typescript` stop at. Each one only as far as real packages
-    need it.
-11. **Writing out.** `process.stdout.write` and `stderr` without a newline, and
+    need it. Done, with `crypto`, `url`, `URL` and the small globals; each checked
+    against Node 26. TypeScript's compiler runs.
+11. **Writing out.** `process.stdout.write` and `stderr` without a newline (done), and
     `WritableStream` for files.
 12. **Serving.** An HTTP server on Tokio with `Request` and `Response`, the first piece
     of ARK's server.
