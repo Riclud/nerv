@@ -44,6 +44,12 @@ names, `<ref *1>` for cycles, `[Object]` below depth 2, long lines broken at abo
 characters, and the `%s %d %i %f %j %o %O %c %%` specifiers. Strings are quoted only inside
 other values. `tests/js/console.expected` is what Node 26 prints for `tests/js/console.js`.
 
+### `performance`
+
+A global. `performance.now()` is a monotonic clock in milliseconds with the fraction of a
+millisecond, counted from the start of the runtime; `performance.timeOrigin` is that start
+on the wall clock, in milliseconds since 1970. Marks, measures and observers are not there.
+
 ### `nerv:process`
 
 ```ts

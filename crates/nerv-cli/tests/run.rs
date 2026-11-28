@@ -351,6 +351,17 @@ fn console_formats_values_like_node() {
 }
 
 #[test]
+fn performance_counts_milliseconds_from_the_start() {
+    let output = run("performance.js");
+
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert_eq!(
+        text(&output.stdout),
+        "number true true\ntrue true\ntrue\ntrue\ntrue true\n[object Performance]\n"
+    );
+}
+
+#[test]
 fn modules_know_their_url_and_whether_they_are_main() {
     let output = run("meta.js");
 

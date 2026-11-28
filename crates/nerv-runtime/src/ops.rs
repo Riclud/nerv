@@ -8,7 +8,7 @@ use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::OnceLock;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use nerv_engine::{OpError, SyncOps, Value};
 use sha2::{Digest, Sha256};
@@ -59,6 +59,10 @@ pub struct Host {
     exec_path: PathBuf,
     script_path: PathBuf,
     tests: RefCell<TestProgress>,
+    // The moment the host was made, which `performance.now()` counts from; `time_origin` is
+    // the same moment on the wall clock, in milliseconds since 1970.
+    started: Instant,
+    time_origin: f64,
     // Under `nerv test`, `exit` throws: one test must not end the run of all of them.
     testing: bool,
 }
@@ -93,6 +97,8 @@ impl Host {
             exec_path,
             script_path,
             tests: RefCell::default(),
+            started: Instant::now(),
+            time_origin: millis(SystemTime::now()),
             testing: false,
         })
     }
@@ -170,6 +176,8 @@ impl SyncOps for Host {
             "process.scriptPath" => Ok(path_value(&self.script_path)),
             "process.env" => Ok(environment()),
             "process.cwd" => cwd(),
+            "time.now" => Ok(Value::Number(self.started.elapsed().as_secs_f64() * 1000.0)),
+            "time.origin" => Ok(Value::Number(self.time_origin)),
             "hash.sha256" => Ok(Value::String(sha256(&args.text_or_bytes(0)?))),
             "test.begin" => {
                 self.test_begin(args.string(0)?);
