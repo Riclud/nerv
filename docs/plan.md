@@ -47,7 +47,7 @@ needs abstracting shows up once there is a second engine, not before.
 11. **Writing out.** `process.stdout.write` and `stderr` without a newline, and
     `WritableStream`, `TransformStream` and piping. Done.
 12. **Serving.** An HTTP server on Tokio with `Request` and `Response`, the first piece
-    of ARK's server. Done: `nerv:http` on hyper, about 24k requests a second.
+    of ARK's server. Done: `nerv:http` on hyper, about 47k requests a second (Node 42-45k, Bun 110k).
 13. **SQLite.** `nerv:sqlite` on rusqlite, and `bun:sqlite` over it, for ARK's core.
     Done; a call costs about 3 us against Bun's 0.7.
 14. **ARK's core on nerv.** Run ARK's storage code unchanged, and fix what it stops at.

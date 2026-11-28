@@ -313,8 +313,8 @@ goes away, so a long handler can stop. `server.requestIP(request)` says where a
 request came from, and a body over `maxRequestBodySize` (128 MiB unless told) gets a 413.
 HTTP/1.1 only, served by hyper. `Bun.serve` is this server.
 
-With 64 clients on one machine it answers about 24k requests a second, against 23k to 32k
-for Node and 50k for Bun.
+With 64 keep-alive clients on the same 4-core machine it answers about 47k requests a
+second, against 42k to 45k for Node and 110k for Bun.
 
 ### `nerv:sqlite`
 
