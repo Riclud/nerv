@@ -1,4 +1,5 @@
-// What only nerv has: a position for FileHandle.read and readStream with a range.
+// What only nerv has: a position for FileHandle.read, readStream with a range, and what
+// Bun.write does with a slice (Bun copies the whole file there).
 import * as fs from "nerv:fs"
 
 await fs.writeText("p.txt", "0123456789")
@@ -15,3 +16,6 @@ for await (const chunk of fs.readStream("p.txt", { start: 2, end: 9 })) parts.pu
 
 console.log(JSON.stringify(parts))
 console.log(text(await fs.readRange("p.txt", 4, 8)), (await fs.readRange("p.txt", 8, 100)).length, (await fs.readAt("p.txt", 0, 0)).length)
+
+await Bun.write("copy.txt", Bun.file("p.txt").slice(3, 6))
+console.log(await fs.readText("copy.txt"))

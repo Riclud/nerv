@@ -726,8 +726,19 @@ fn a_file_handle_reads_from_a_position() {
         r#"["012","789",null,null,null]
 ["2345678"]
 4567 2 0
+345
 "#
     );
+}
+
+#[test]
+fn bun_file_slice_reads_only_its_range_as_bun_does() {
+    let output = run_in_temp_dir("bun-file-slice.js", |_| {});
+    let expected =
+        std::fs::read_to_string(script("bun-file-slice.expected")).expect("the expected output");
+
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert_eq!(text(&output.stdout), expected);
 }
 
 #[test]

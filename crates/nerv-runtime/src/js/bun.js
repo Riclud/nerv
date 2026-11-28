@@ -33,10 +33,13 @@ const typeOf = (path) => TYPES[path.slice(path.lastIndexOf(".") + 1).toLowerCase
 class BunFile {
   #path
   #type
+  // The bytes a slice covers, both counted from the start of the file; null for the whole file.
+  #range
 
-  constructor(path, type) {
+  constructor(path, type, range = null) {
     this.#path = String(path)
     this.#type = type ?? typeOf(this.#path)
+    this.#range = range
   }
 
   get name() {
@@ -49,6 +52,8 @@ class BunFile {
 
   // Asked of the disk at once, as Bun does; 0 for a file that is not there.
   get size() {
+    if (this.#range) return this.#range.end - this.#range.start
+
     try {
       return opSync("fs.stat", this.#path).size
     } catch {
@@ -72,7 +77,38 @@ class BunFile {
     return (await files.stat(this.#path)).isFile
   }
 
+  /**
+   * The bytes from `start` up to `end` (exclusive) as a file of their own, read only when
+   * asked. A negative index counts from the end, and both are clamped to the file as it is now.
+   */
+  slice(start = undefined, end = undefined, type = undefined) {
+    const here = this.#range ?? { start: 0, end: this.size }
+    const length = here.end - here.start
+    const place = (index, fallback) => {
+      if (index === undefined) return fallback
+
+      const whole = Math.trunc(Number(index)) || 0
+
+      return Math.min(Math.max(whole < 0 ? length + whole : whole, 0), length)
+    }
+
+    const from = place(start, 0)
+    const to = Math.max(place(end, length), from)
+
+    return new BunFile(this.#path, type === undefined ? this.#type : String(type), {
+      start: here.start + from,
+      end: here.start + to,
+    })
+  }
+
+  /** The body of a Response or Request made of this file: its bytes as a stream. */
+  [Symbol.for("nerv.fileBody")]() {
+    return this.stream()
+  }
+
   text() {
+    if (this.#range) return this.bytes().then((bytes) => new TextDecoder().decode(bytes))
+
     return files.readText(this.#path)
   }
 
@@ -81,6 +117,8 @@ class BunFile {
   }
 
   bytes() {
+    if (this.#range) return files.readRange(this.#path, this.#range.start, this.#range.end)
+
     return files.readBytes(this.#path)
   }
 
@@ -91,7 +129,7 @@ class BunFile {
   }
 
   stream() {
-    return files.readStream(this.#path)
+    return files.readStream(this.#path, this.#range ?? {})
   }
 
   async delete() {
@@ -121,7 +159,7 @@ const bytesOf = async (data) => {
 const write = async (destination, data) => {
   const path = destination instanceof BunFile ? destination.name : String(destination)
 
-  if (data instanceof BunFile) {
+  if (data instanceof BunFile && data.size === (await files.stat(data.name)).size) {
     await files.copyFile(data.name, path)
 
     return data.size

@@ -181,6 +181,8 @@ const isBody = (body) => {
   return body === null || typeof body === "string" || body instanceof Uint8Array || body instanceof ReadableStream
 }
 
+const FILE_BODY = Symbol.for("nerv.fileBody")
+
 // The bodies that are only another form of bytes become the bytes; a Blob gives its type.
 const normalBody = (body, headers) => {
   if (body instanceof FormData) {
@@ -201,6 +203,13 @@ const normalBody = (body, headers) => {
     if (body.type && !headers.has("content-type")) headers.set("content-type", body.type)
 
     return body.bytesNow()
+  }
+
+  // A file on disk (or a part of one) is read as it is sent, never all at once.
+  if (typeof body?.[FILE_BODY] === "function") {
+    if (body.type && !headers.has("content-type")) headers.set("content-type", body.type)
+
+    return body[FILE_BODY]()
   }
 
   if (body instanceof ArrayBuffer) return new Uint8Array(body)

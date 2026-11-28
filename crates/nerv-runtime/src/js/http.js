@@ -29,12 +29,6 @@ const send = (raw, response) => {
 }
 
 const sendStream = async (raw, response, status, pairs) => {
-  if (response.headers.has("content-length")) {
-    opSync("http.reply", raw.reply, status, pairs, await response.bytes(), raw.gone)
-
-    return
-  }
-
   const out = opSync("http.replyStream", raw.reply, status, pairs, raw.gone)
 
   try {
