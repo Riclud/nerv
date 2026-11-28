@@ -188,8 +188,61 @@ fn a_top_level_await_that_never_settles_is_reported() {
 }
 
 #[test]
+fn files_are_read_through_the_loop() {
+    let output = run("read-text.ts");
+
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert_eq!(
+        text(&output.stdout),
+        "first file | второй файл\nmissing: ENOENT\n"
+    );
+}
+
+#[test]
+fn an_unknown_op_rejects_with_enosys() {
+    let output = run("unknown-op.js");
+
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert_eq!(
+        text(&output.stdout),
+        "ENOSYS there is no op called no.such.op\n"
+    );
+}
+
+#[test]
 fn modules_know_their_url_and_whether_they_are_main() {
     let output = run("meta.js");
 
     assert_eq!(text(&output.stdout), "true true true\n");
+}
+
+// A read from a pipe nobody writes to yet cannot finish; a timer must still run meanwhile.
+#[cfg(unix)]
+#[test]
+fn a_waiting_read_does_not_block_timers() {
+    let fifo = script("fs/fifo");
+    let _ = std::fs::remove_file(&fifo);
+    let made = Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .expect("mkfifo runs");
+
+    assert!(made.success());
+
+    let writer_path = fifo.clone();
+    let writer = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        std::fs::write(&writer_path, "late data\n").expect("the pipe takes the data");
+    });
+
+    let output = run("read-does-not-block.js");
+
+    writer.join().expect("the writer finishes");
+    std::fs::remove_file(&fifo).expect("the pipe is removed");
+
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert_eq!(
+        text(&output.stdout),
+        "timer ran while the read waited\nread: late data\n"
+    );
 }

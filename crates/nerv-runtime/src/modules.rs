@@ -9,6 +9,9 @@ use oxc_sourcemap::SourceMap;
 
 use crate::typescript;
 
+/// Modules that ship inside nerv, by name.
+const BUILTINS: [(&str, &str); 1] = [("nerv:fs", include_str!("js/fs.js"))];
+
 #[derive(Default)]
 pub struct FileModules {
     // Source maps of compiled modules, kept to point stack frames back at the source.
@@ -23,6 +26,10 @@ impl FileModules {
 
 impl Modules for FileModules {
     fn resolve(&self, base: &str, specifier: &str) -> Result<String, String> {
+        if let Some((name, _)) = builtin(specifier) {
+            return Ok(name.to_string());
+        }
+
         if !is_path(specifier) {
             return Err(format!(
                 "only relative and absolute paths can be imported for now, not '{specifier}'"
@@ -35,6 +42,10 @@ impl Modules for FileModules {
     }
 
     fn load(&self, name: &str) -> Result<String, String> {
+        if let Some((_, code)) = builtin(name) {
+            return Ok(code.to_string());
+        }
+
         let path = Path::new(name);
         let source =
             std::fs::read_to_string(path).map_err(|err| format!("cannot read {name}: {err}"))?;
@@ -62,6 +73,10 @@ impl Modules for FileModules {
 
         Some((token.get_src_line() + 1, token.get_src_col() + 1))
     }
+}
+
+fn builtin(name: &str) -> Option<(&'static str, &'static str)> {
+    BUILTINS.into_iter().find(|(builtin, _)| *builtin == name)
 }
 
 fn is_path(specifier: &str) -> bool {

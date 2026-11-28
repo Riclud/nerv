@@ -2,16 +2,18 @@
 
 mod console;
 mod modules;
+mod ops;
 mod rejections;
 mod stack;
 mod timers;
 
 use std::rc::Rc;
 
-use nerv_engine::{Engine, Modules, Output, Scheduler, ScriptError};
+use nerv_engine::{Completion, Engine, Modules, Output, Scheduler, ScriptError};
 use rquickjs::promise::PromiseState;
 use rquickjs::{Context, Ctx, Error, Persistent, Promise, Runtime, Value};
 
+use crate::ops::SharedOps;
 use crate::rejections::SharedRejections;
 use crate::timers::SharedTimers;
 
@@ -26,6 +28,7 @@ pub struct QuickJs {
     // Persistent values and the context belong to the runtime, so they go first.
     main: Option<Persistent<Promise<'static>>>,
     timers: SharedTimers,
+    ops: SharedOps,
     rejections: SharedRejections,
     context: Context,
     _runtime: Runtime,
@@ -42,6 +45,7 @@ impl QuickJs {
 
         let runtime = Runtime::new().map_err(engine_error)?;
         let timers = SharedTimers::default();
+        let ops = SharedOps::default();
         let rejections = SharedRejections::default();
 
         runtime.set_loader(
@@ -54,13 +58,15 @@ impl QuickJs {
 
         context.with(|ctx| {
             console::install(&ctx, output, modules.clone())
-                .and_then(|()| timers::install(&ctx, timers.clone(), scheduler))
+                .and_then(|()| timers::install(&ctx, timers.clone(), scheduler.clone()))
+                .and_then(|()| ops::install(&ctx, ops.clone(), scheduler))
                 .map_err(|err| failure(&ctx, err, modules.as_ref()))
         })?;
 
         Ok(Self {
             main: None,
             timers,
+            ops,
             rejections,
             context,
             _runtime: runtime,
@@ -138,6 +144,12 @@ impl Engine for QuickJs {
         })
     }
 
+    fn complete_ops(&mut self, completions: Vec<Completion>) -> Result<(), ScriptError> {
+        let ops = self.ops.clone();
+
+        self.turn(|ctx| ops::settle(ctx, &ops, completions))
+    }
+
     fn take_unhandled_rejection(&mut self) -> Option<ScriptError> {
         let modules = self.modules.as_ref();
         let main = self.main.clone();
@@ -161,6 +173,7 @@ impl Drop for QuickJs {
     fn drop(&mut self) {
         self.main = None;
         self.timers.borrow_mut().clear();
+        self.ops.borrow_mut().clear();
         self.rejections.borrow_mut().clear();
     }
 }

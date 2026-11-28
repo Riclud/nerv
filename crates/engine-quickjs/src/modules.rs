@@ -23,6 +23,11 @@ impl Resolver for HostResolver {
         name: &str,
         _attributes: Option<ImportAttributes<'js>>,
     ) -> Result<String> {
+        // The door to the runtime belongs to the engine, so the engine answers for it.
+        if name == crate::ops::MODULE {
+            return Ok(name.to_string());
+        }
+
         self.0
             .resolve(base, name)
             .map_err(|message| Error::new_resolving_message(base, name, message))
@@ -44,6 +49,10 @@ impl Loader for HostLoader {
         name: &str,
         _attributes: Option<ImportAttributes<'js>>,
     ) -> Result<Module<'js, Declared>> {
+        if name == crate::ops::MODULE {
+            return Module::declare_def::<crate::ops::OpsModule, _>(ctx.clone(), name);
+        }
+
         let code = self
             .0
             .load(name)

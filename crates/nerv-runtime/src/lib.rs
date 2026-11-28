@@ -2,6 +2,7 @@
 
 mod event_loop;
 mod modules;
+mod ops;
 mod typescript;
 
 use std::fmt;

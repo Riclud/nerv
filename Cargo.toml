@@ -14,3 +14,4 @@ engine-quickjs = { path = "crates/engine-quickjs" }
 rquickjs = { version = "0.15", features = ["loader"] }
 oxc = { version = "0.160", features = ["transformer", "codegen", "semantic"] }
 oxc_sourcemap = "10"
+tokio = { version = "1", features = ["rt-multi-thread", "fs"] }

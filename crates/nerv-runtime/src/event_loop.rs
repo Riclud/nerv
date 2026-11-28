@@ -1,12 +1,17 @@
-//! The event loop. JS runs on the thread that calls `run`; the loop decides what runs next
-//! and sleeps until then. There are no phases: whatever is due runs in order of its deadline,
-//! and every callback is followed by the microtasks it queued (the engine does that).
+//! The event loop. JS runs on the thread that calls `run`; ops run on Tokio's threads and
+//! send their results back over a channel. The loop waits on that channel until the next
+//! timer is due. There are no phases: what is due runs in deadline order, finished ops are
+//! settled in one batch, and every callback is followed by the microtasks it queued (the
+//! engine does that).
 
-use std::cell::RefCell;
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{BTreeSet, HashMap};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
-use nerv_engine::{Engine, Scheduler, ScriptError};
+use nerv_engine::{Completion, Engine, OpCall, Scheduler, ScriptError};
+
+use crate::ops;
 
 #[derive(Default)]
 struct Timers {
@@ -20,9 +25,30 @@ struct Timer {
     interval: Option<Duration>,
 }
 
-#[derive(Default)]
 pub struct EventLoop {
     timers: RefCell<Timers>,
+    // Made on the first op, so a script without IO starts no threads.
+    tokio: OnceCell<tokio::runtime::Runtime>,
+    pending_ops: Cell<usize>,
+    done: Sender<Completion>,
+    finished: Receiver<Completion>,
+    // Results known at once (a wrong op name) skip Tokio but still arrive as completions.
+    ready: RefCell<Vec<Completion>>,
+}
+
+impl Default for EventLoop {
+    fn default() -> Self {
+        let (done, finished) = mpsc::channel();
+
+        Self {
+            timers: RefCell::default(),
+            tokio: OnceCell::new(),
+            pending_ops: Cell::new(0),
+            done,
+            finished,
+            ready: RefCell::default(),
+        }
+    }
 }
 
 impl Scheduler for EventLoop {
@@ -49,6 +75,33 @@ impl Scheduler for EventLoop {
 
         timers.queue.remove(&(timer.deadline, id));
     }
+
+    fn start_op(&self, call: OpCall) {
+        let OpCall { id, name, args } = call;
+
+        self.pending_ops.set(self.pending_ops.get() + 1);
+
+        let future = match ops::start(&name, args) {
+            Ok(future) => future,
+            Err(error) => {
+                self.ready.borrow_mut().push(Completion {
+                    id,
+                    result: Err(error),
+                });
+
+                return;
+            }
+        };
+
+        let done = self.done.clone();
+
+        self.tokio().spawn(async move {
+            let result = future.await;
+
+            // The loop is gone only when the program has ended; nobody waits for the result.
+            let _ = done.send(Completion { id, result });
+        });
+    }
 }
 
 impl EventLoop {
@@ -65,14 +118,19 @@ impl EventLoop {
         loop {
             check(engine, &mut main_done)?;
 
-            let Some(next) = self.next_deadline() else {
+            let next = self.next_deadline();
+
+            if next.is_none() && self.pending_ops.get() == 0 {
                 break;
-            };
+            }
 
-            let now = Instant::now();
+            let completions = self.wait(next);
 
-            if next > now {
-                std::thread::sleep(next - now);
+            if !completions.is_empty() {
+                self.pending_ops
+                    .set(self.pending_ops.get() - completions.len());
+                engine.complete_ops(completions)?;
+                check(engine, &mut main_done)?;
             }
 
             self.fire_due(engine, &mut main_done)?;
@@ -144,12 +202,66 @@ impl EventLoop {
         true
     }
 
+    /// Waits for finished ops until `deadline` (or for good when no timer is set), then
+    /// takes every result that is already there, so they cross into JS together.
+    fn wait(&self, deadline: Option<Instant>) -> Vec<Completion> {
+        let mut completions = std::mem::take(&mut *self.ready.borrow_mut());
+
+        if completions.is_empty()
+            && self.pending_ops.get() > 0
+            && let Some(first) = self.receive(deadline)
+        {
+            completions.push(first);
+        }
+
+        if completions.is_empty() && self.pending_ops.get() == 0 {
+            sleep_until(deadline);
+        }
+
+        completions.extend(self.finished.try_iter());
+
+        completions
+    }
+
+    fn receive(&self, deadline: Option<Instant>) -> Option<Completion> {
+        let Some(deadline) = deadline else {
+            return self.finished.recv().ok();
+        };
+
+        let timeout = deadline.saturating_duration_since(Instant::now());
+
+        // A timeout means a timer is due; the channel never closes while the loop holds a sender.
+        self.finished.recv_timeout(timeout).ok()
+    }
+
+    fn tokio(&self) -> &tokio::runtime::Runtime {
+        self.tokio.get_or_init(|| {
+            tokio::runtime::Builder::new_multi_thread()
+                .thread_name("nerv-io")
+                .build()
+                // Without threads there is no IO at all; nothing sensible can go on.
+                .expect("the IO threads start")
+        })
+    }
+
     fn next_deadline(&self) -> Option<Instant> {
         self.timers
             .borrow()
             .queue
             .first()
             .map(|(deadline, _)| *deadline)
+    }
+}
+
+fn sleep_until(deadline: Option<Instant>) {
+    let Some(deadline) = deadline else {
+        return;
+    };
+
+    let now = Instant::now();
+
+    if deadline > now {
+        std::thread::sleep(deadline - now);
     }
 }
 

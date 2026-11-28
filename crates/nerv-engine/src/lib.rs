@@ -51,6 +51,49 @@ pub trait Modules {
     fn original_position(&self, name: &str, line: u32, column: u32) -> Option<(u32, u32)>;
 }
 
+/// A value copied between JS and the runtime. Buffers shared without copying come later,
+/// when there is a real workload to measure them on.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Value {
+    Undefined,
+    Null,
+    Bool(bool),
+    Number(f64),
+    String(String),
+    Bytes(Vec<u8>),
+}
+
+/// An op that failed; JS sees an `Error` with this `code` (like Node's `ENOENT`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpError {
+    pub code: Option<String>,
+    pub message: String,
+}
+
+impl OpError {
+    pub fn new(code: impl Into<String>, message: impl Into<String>) -> Self {
+        Self {
+            code: Some(code.into()),
+            message: message.into(),
+        }
+    }
+}
+
+/// A call from JS into the runtime: `op(name, ...args)` returns a promise, and the runtime
+/// answers later with a `Completion` carrying the same `id`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OpCall {
+    pub id: u64,
+    pub name: String,
+    pub args: Vec<Value>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Completion {
+    pub id: u64,
+    pub result: Result<Value, OpError>,
+}
+
 /// The event loop as the engine sees it: the engine registers callbacks, the loop decides
 /// when they are due and calls the engine back.
 pub trait Scheduler {
@@ -59,6 +102,10 @@ pub trait Scheduler {
     fn set_timer(&self, id: u64, delay: Duration, repeat: bool);
 
     fn clear_timer(&self, id: u64);
+
+    /// Starts an op and returns at once; its result comes back through
+    /// `Engine::complete_ops`.
+    fn start_op(&self, call: OpCall);
 }
 
 /// What an engine has to give the runtime: the main module, then callbacks when the loop
@@ -72,6 +119,10 @@ pub trait Engine {
     fn main_result(&mut self) -> Option<Result<(), ScriptError>>;
 
     fn fire_timer(&mut self, id: u64) -> Result<(), ScriptError>;
+
+    /// Settles the promises of finished ops, all in one turn: settling only queues the
+    /// reactions, so their order is the same as one by one.
+    fn complete_ops(&mut self, completions: Vec<Completion>) -> Result<(), ScriptError>;
 
     /// A promise that was rejected and is still unhandled once the microtasks have run.
     fn take_unhandled_rejection(&mut self) -> Option<ScriptError>;
