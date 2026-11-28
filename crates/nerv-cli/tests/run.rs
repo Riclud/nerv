@@ -2,6 +2,9 @@ use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 fn script(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -627,6 +630,54 @@ fn serve() -> u16 {
     port
 }
 
+/// What the server of the abort test saw.
+#[derive(Default)]
+struct Watch {
+    asked: Mutex<Vec<String>>,
+    /// Connections of unanswered requests that the client closed.
+    hung: AtomicUsize,
+}
+
+/// A server whose `/hang` never answers: it waits for the client to give up and counts
+/// that. `/hung` answers with the count so far, and everything else with "ok".
+fn serve_and_watch() -> (u16, Arc<Watch>) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("a port is free");
+    let port = listener.local_addr().expect("an address").port();
+    let watch = Arc::new(Watch::default());
+    let shared = watch.clone();
+
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let watch = shared.clone();
+
+            std::thread::spawn(move || {
+                let request = read_request(&mut stream);
+
+                watch.asked.lock().unwrap().push(request.path.clone());
+
+                match request.path.as_str() {
+                    "/hung" => {
+                        let count = watch.hung.load(Ordering::SeqCst).to_string();
+
+                        respond(&mut stream, "200 OK", &[], count.as_bytes());
+                    }
+                    "/hang" => {
+                        let mut rest = [0; 16];
+
+                        // The read ends with 0 bytes or an error once the client has closed.
+                        while stream.read(&mut rest).is_ok_and(|read| read > 0) {}
+
+                        watch.hung.fetch_add(1, Ordering::SeqCst);
+                    }
+                    _ => respond(&mut stream, "200 OK", &[], b"ok"),
+                }
+            });
+        }
+    });
+
+    (port, watch)
+}
+
 /// A port that was free a moment ago and has nobody listening.
 fn dead_port() -> u16 {
     let listener = TcpListener::bind("127.0.0.1:0").expect("a port is free");
@@ -684,6 +735,48 @@ true
 ["made here",false,2]
 "RangeError"
 "#
+    );
+}
+
+#[test]
+fn fetch_stops_the_request_when_its_signal_aborts() {
+    let (port, watch) = serve_and_watch();
+    let started = Instant::now();
+    let output = run_in_temp_dir("fetch-abort.js", |dir| {
+        std::fs::write(dir.join("port"), port.to_string()).expect("the port is written");
+    });
+
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert_eq!(
+        text(&output.stdout),
+        r#"["AbortError","This operation was aborted",true]
+true
+true
+["AbortError","This operation was aborted",true]
+true
+["TimeoutError","The operation was aborted due to timeout",true]
+"any"
+"4"
+[200,"ok"]
+1
+"the signal must be an AbortSignal"
+"ok"
+"ok"
+true
+"#
+    );
+    // Nothing waited for the requests that were never going to be answered.
+    assert!(started.elapsed() < Duration::from_secs(4));
+
+    let mut asked = watch.asked.lock().unwrap().clone();
+
+    asked.sort();
+
+    assert_eq!(
+        asked,
+        [
+            "/hang", "/hang", "/hang", "/hang", "/hung", "/ok", "/ok", "/ok", "/ok"
+        ]
     );
 }
 

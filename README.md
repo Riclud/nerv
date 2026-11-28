@@ -141,5 +141,16 @@ console.log(response.status, await response.json())
 
 Redirects are followed and the body is read whole before `fetch` resolves; there are no
 streams yet. A network failure rejects with `TypeError("fetch failed")` whose `cause` has
-the `code` (`ECONNREFUSED`, `ENOTFOUND`, ...). There is no `AbortSignal` yet: QuickJS has no
-`AbortController`, so a request cannot be cancelled or given a timeout.
+the `code` (`ECONNREFUSED`, `ENOTFOUND`, ...).
+
+Pass `signal` to cancel a request or give it a time limit:
+
+```ts
+const response = await fetch(url, { signal: AbortSignal.timeout(5000) })
+```
+
+Aborting rejects at once with `signal.reason` (a `DOMException` named `AbortError` or
+`TimeoutError` unless you gave another) and stops the request in the runtime, closing its
+connection; a signal that is already aborted rejects without a request. Once `fetch` has
+resolved the body is already in memory, so aborting later changes nothing (there are no
+streams to cut yet).

@@ -1,4 +1,4 @@
-import { op } from "nerv:internal/ops"
+import { cancellableOp } from "nerv:internal/ops"
 
 const TOKEN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/
 
@@ -191,9 +191,30 @@ export class Response {
   }
 }
 
+// Waits for `promise`, but settles with the signal's reason as soon as the signal aborts,
+// and then tells the runtime to drop the work behind it.
+const raceAbort = (promise, signal, cancel) => {
+  return new Promise((resolve, reject) => {
+    const onabort = () => {
+      cancel()
+      reject(signal.reason)
+    }
+
+    const settle = (settler) => (value) => {
+      signal.removeEventListener("abort", onabort)
+      settler(value)
+    }
+
+    signal.addEventListener("abort", onabort, { once: true })
+    promise.then(settle(resolve), settle(reject))
+  })
+}
+
 // The whole body is buffered by the runtime before it gets here; streaming comes later.
+// Aborting the signal rejects with its reason and stops the request; once the response has
+// resolved there is nothing left to stop.
 export const fetch = async (input, init = {}) => {
-  const { method = "GET", headers = undefined, body = null } = init ?? {}
+  const { method = "GET", headers = undefined, body = null, signal = null } = init ?? {}
   const verb = String(method).toUpperCase()
   const requestHeaders = new Headers(headers)
 
@@ -205,11 +226,25 @@ export const fetch = async (input, init = {}) => {
     throw new TypeError("a body must be a string, a Uint8Array or null")
   }
 
-  const reply = await op("net.fetch", verb, String(input), [...requestHeaders], body).catch(
-    (cause) => {
-      throw new TypeError("fetch failed", { cause })
-    },
+  if (signal !== null && signal !== undefined && typeof signal.addEventListener !== "function") {
+    throw new TypeError("the signal must be an AbortSignal")
+  }
+
+  signal?.throwIfAborted()
+
+  const { promise, cancel } = cancellableOp(
+    "net.fetch",
+    verb,
+    String(input),
+    [...requestHeaders],
+    body,
   )
+
+  const request = promise.catch((cause) => {
+    throw new TypeError("fetch failed", { cause })
+  })
+
+  const reply = await (signal ? raceAbort(request, signal, cancel) : request)
 
   const response = new Response(reply.body, {
     status: reply.status,
