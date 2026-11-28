@@ -1078,6 +1078,16 @@ fn bun_which_and_the_stdio_array_do_what_bun_does() {
 }
 
 #[test]
+fn process_on_signal_hears_signals_and_does_not_keep_the_program_alive() {
+    let output = run("node-signals.js");
+    let expected =
+        std::fs::read_to_string(script("node-signals.expected")).expect("the expected output");
+
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert_eq!(text(&output.stdout), expected);
+}
+
+#[test]
 fn readline_gives_the_lines_of_standard_input_as_node_does() {
     let mut child = Command::new(env!("CARGO_BIN_EXE_nerv"))
         .args(["run", script("readline.js").to_str().unwrap()])

@@ -45,6 +45,8 @@ pub fn start(
             Box::pin(crate::http::serve(resources, id, max_body as u64))
         }
         "http.gone" => Box::pin(crate::http::gone(resources, args.id(0)?)),
+        "process.signalOpen" => Box::pin(crate::signals::open(resources, args.number(0)? as i32)),
+        "process.signalNext" => Box::pin(crate::signals::next(resources, args.id(0)?)),
         "fs.watchNext" => Box::pin(crate::watch::next(resources, args.id(0)?)),
         "http.next" => Box::pin(crate::http::next(resources, args.id(0)?)),
         // tokio's stdin reads on a blocking thread, so a script waiting for input blocks nothing.
@@ -1060,6 +1062,9 @@ pub(crate) fn fetch_error(error: &reqwest::Error, url: &str) -> OpError {
 }
 
 /// Node's error codes, so code written for Node checks `error.code` the same way.
+/// The op the event loop does not count when it decides whether the program is done.
+pub(crate) const BACKGROUND_OP: &str = "process.signalNext";
+
 pub(crate) fn io_error(
     error: std::io::Error,
     action: &str,

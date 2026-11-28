@@ -5,7 +5,7 @@
 //! engine does that).
 
 use std::cell::{OnceCell, RefCell};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
@@ -55,6 +55,8 @@ pub struct EventLoop {
     // Every op that has not been answered yet. The handle stops its task; an op that failed
     // before it started has none.
     pending: RefCell<HashMap<u64, Option<AbortHandle>>>,
+    // The pending ops that do not keep the program alive: a wait for a signal.
+    background: RefCell<HashSet<u64>>,
     done: Sender<Completion>,
     finished: Receiver<Completion>,
     // Results known at once (a wrong op name) skip Tokio but still arrive as completions.
@@ -73,6 +75,7 @@ impl Default for EventLoop {
             timers: RefCell::default(),
             tokio: OnceCell::new(),
             pending: RefCell::default(),
+            background: RefCell::default(),
             done,
             finished,
             ready: RefCell::default(),
@@ -146,6 +149,10 @@ impl Scheduler for EventLoop {
             }
         };
 
+        if name == ops::BACKGROUND_OP {
+            self.background.borrow_mut().insert(id);
+        }
+
         let done = self.done.clone();
 
         let task = self.tokio().spawn(async move {
@@ -173,6 +180,8 @@ impl Scheduler for EventLoop {
         let Some(task) = self.pending.borrow_mut().remove(&id) else {
             return;
         };
+
+        self.background.borrow_mut().remove(&id);
 
         match task {
             Some(task) => task.abort(),
@@ -230,7 +239,9 @@ impl EventLoop {
 
             let next = self.next_deadline();
 
-            if self.timers.borrow().refed == 0 && self.pending.borrow().is_empty() {
+            if self.timers.borrow().refed == 0
+                && self.pending.borrow().len() == self.background.borrow().len()
+            {
                 break;
             }
 
@@ -335,10 +346,15 @@ impl EventLoop {
     /// was cancelled after its result had been sent is dropped.
     fn answered(&self, completions: Vec<Completion>) -> Vec<Completion> {
         let mut pending = self.pending.borrow_mut();
+        let mut background = self.background.borrow_mut();
 
         completions
             .into_iter()
-            .filter(|completion| pending.remove(&completion.id).is_some())
+            .filter(|completion| {
+                background.remove(&completion.id);
+
+                pending.remove(&completion.id).is_some()
+            })
             .collect()
     }
 

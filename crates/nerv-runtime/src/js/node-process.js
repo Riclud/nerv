@@ -1,7 +1,7 @@
 import { args, cwd, env, execPath, exit, scriptPath, stderr, stdin, stdout } from "nerv:process"
 import { EventEmitter } from "node:events"
 import { onUncaught } from "nerv:internal/control"
-import { opSync } from "nerv:internal/ops"
+import { cancellableOp, op, opSync } from "nerv:internal/ops"
 
 // The global `process` of Node, for packages that read it (`process.env.NODE_ENV` above
 // all). Only what nerv really has is here; nerv:process is the module to import.
@@ -156,7 +156,64 @@ const dispatch = (error, origin) => {
   events.emit(UNCAUGHT, error, origin === "rejection" ? UNHANDLED : UNCAUGHT)
 }
 
+// A signal is listened for while the script has a listener for it. The wait does not keep
+// the program alive, as in Node.
+const signals = new Map()
+
+const stopSignal = (name) => {
+  const state = signals.get(name)
+
+  if (!state) return
+
+  signals.delete(name)
+  state.closed = true
+  state.cancel?.()
+
+  if (state.id !== null) void op("res.close", state.id)
+}
+
+const watchSignal = (name) => {
+  if (signals.has(name)) return
+
+  const state = { id: null, closed: false, cancel: null }
+
+  signals.set(name, state)
+
+  void (async () => {
+    try {
+      state.id = await op("process.signalOpen", SIGNALS[name])
+    } catch {
+      // A signal that cannot be caught (SIGKILL) never arrives; Node throws on `on`, nerv ignores it.
+      signals.delete(name)
+
+      return
+    }
+
+    if (state.closed) return void op("res.close", state.id)
+
+    while (!state.closed) {
+      const waiting = cancellableOp("process.signalNext", state.id)
+
+      state.cancel = waiting.cancel
+
+      try {
+        await waiting.promise
+      } catch {
+        // Cancelled when the last listener went away, or the resource was closed.
+        return
+      }
+
+      state.cancel = null
+      events.emit(name, name, SIGNALS[name])
+
+      if (events.listenerCount(name) === 0) stopSignal(name)
+    }
+  })()
+}
+
 const listen = (name) => {
+  if (name in SIGNALS) watchSignal(name)
+
   if (watching || (name !== UNCAUGHT && name !== UNHANDLED)) return
 
   watching = true
@@ -184,7 +241,7 @@ export const process = {
   stdin: nodeStdin,
   stdout: nodeStream(stdout, 1),
   stderr: nodeStream(stderr, 2),
-  // Other events (signals, `exit`) are kept but never raised: nerv does not send them yet.
+  // Signals are raised; `exit` is kept but never raised.
   on(name, listener) {
     listen(name)
     events.on(name, listener)
@@ -199,6 +256,8 @@ export const process = {
   },
   off(name, listener) {
     events.off(name, listener)
+
+    if (name in SIGNALS && events.listenerCount(name) === 0) stopSignal(name)
 
     return this
   },

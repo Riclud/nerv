@@ -71,7 +71,9 @@ expects.
 
 A global `process` is there for packages that read it: `env`, `argv`, `platform`, `arch`,
 `pid`, `cwd()`, `exit()`, `nextTick()`, `hrtime()`, and `stdout`/`stderr` with `write` and
-`isTTY`; scripts should import `nerv:process`.
+`isTTY`; scripts should import `nerv:process`. `process.on` hears `SIGHUP`, `SIGINT`,
+`SIGQUIT`, `SIGTERM` and the like, and a listener does not keep the program alive. Once a
+signal has been listened for, the default action (ending the program) is not restored.
 
 What was tried: `css-select`, `node-html-parser`, `source-map`, `drizzle-orm`, `react`,
 `fflate`, `semver`, `three`, `uuid`, `mime-types`, `ms`, `debug`, `sanitize-filename` and
@@ -90,7 +92,7 @@ function reads the same on every run; that makes it big (38 MB for that compiler
 has what such code reaches for: `Bun.file` (`text`, `json`, `bytes`, `stream`, `exists`,
 `size`, `delete`), `Bun.write` (text, bytes, a `Blob`, a `Response` or another file, which
 is copied), `Bun.CryptoHasher`, `Bun.spawn` and `Bun.spawnSync`, `Bun.argv`, `Bun.env` and
-`Bun.sleep`; `import { spawnSync } from "bun"` gives the same members. A
+`Bun.sleep`, `Bun.which`; `Bun.spawn` takes `stdio: [in, out, err]`. `import { spawnSync } from "bun"` gives the same members. A
 `with { type: "text" }` import gives the file as a string. `import.meta.dir`, `path` and `file` are there as well as Node's `dirname`
 and `filename`. `nerv test` runs in UTC unless `TZ` is set, as `bun test` does.
 

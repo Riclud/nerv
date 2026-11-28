@@ -12,6 +12,7 @@ mod net_info;
 mod ops;
 mod packages;
 mod resources;
+mod signals;
 mod sqlite;
 mod sys_info;
 mod typescript;

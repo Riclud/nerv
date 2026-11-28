@@ -40,6 +40,8 @@ pub enum Resource {
     ChildErr(tokio::process::ChildStderr),
     /// A watch on files, with inotify behind it.
     Watch(crate::watch::Watcher),
+    /// The arrivals of one signal.
+    Signal(tokio::signal::unix::Signal),
     /// The program's own standard input.
     Stdin(tokio::io::Stdin),
     /// The way back for a reply; taken once it is sent.
