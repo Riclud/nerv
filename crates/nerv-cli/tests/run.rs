@@ -631,3 +631,58 @@ fn fetch_is_a_lazy_global_shared_with_its_module() {
         "function function true\nfalse\nreplaced\n"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn hash_tree_lists_digests_sorted_and_skips_symlinks() {
+    let dir =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("hash-tree-{}", std::process::id()));
+    let files = [
+        ("b.txt", "bee"),
+        ("a/z.txt", "zed"),
+        ("a/y y.txt", "why"),
+        ("a/c/d", ""),
+    ];
+
+    for (path, content) in files {
+        std::fs::create_dir_all(dir.join(path).parent().unwrap()).expect("directories are made");
+        std::fs::write(dir.join(path), content).expect("the file is written");
+    }
+
+    std::fs::create_dir_all(dir.join("empty")).expect("an empty directory is made");
+    std::os::unix::fs::symlink(dir.join("a"), dir.join("link-to-dir")).expect("a link is made");
+    std::os::unix::fs::symlink(dir.join("b.txt"), dir.join("link-to-file"))
+        .expect("a link is made");
+
+    let output = Command::new(env!("CARGO_BIN_EXE_nerv"))
+        .arg("run")
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/hash-tree/nerv.ts"))
+        .arg(&dir)
+        .output()
+        .expect("nerv starts");
+
+    let mut expected = String::new();
+
+    for path in ["a/c/d", "a/y y.txt", "a/z.txt", "b.txt"] {
+        let sum = Command::new("sha256sum")
+            .arg(dir.join(path))
+            .output()
+            .expect("sha256sum runs");
+        let sum = text(&sum.stdout);
+
+        expected += &format!(
+            "{}  {path}\n",
+            sum.split_whitespace().next().expect("a digest")
+        );
+    }
+
+    std::fs::remove_dir_all(&dir).expect("the temp directory is removed");
+
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert_eq!(text(&output.stdout), expected);
+    assert!(
+        text(&output.stderr).starts_with("4 files, 9 bytes, "),
+        "{}",
+        text(&output.stderr)
+    );
+}
