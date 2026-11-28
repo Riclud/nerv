@@ -236,6 +236,7 @@ impl SyncOps for Host {
             "process.cwd" => cwd(),
             "process.platform" => Ok(platform()),
             "process.terminals" => Ok(terminals()),
+            "process.signal" => signal_process(args.id(0)?, args.count(1)?),
             "intl.collator" => self.collators.get(
                 &args.string(0)?,
                 &args.string(1)?,
@@ -355,6 +356,33 @@ fn environment() -> Value {
             .map(|(key, value)| (key, Value::String(value)))
             .collect(),
     )
+}
+
+/// Node's `process.kill(pid, signal)`; signal 0 only asks whether the process is there.
+fn signal_process(pid: u64, signal: usize) -> Result<Value, OpError> {
+    #[cfg(unix)]
+    {
+        unsafe extern "C" {
+            fn kill(pid: i32, signal: i32) -> i32;
+        }
+
+        let pid = i32::try_from(pid).map_err(|_| OpError::new("ESRCH", "kill ESRCH"))?;
+        let signal = i32::try_from(signal).map_err(|_| OpError::new("EINVAL", "kill EINVAL"))?;
+
+        // SAFETY: kill only sends a signal (or, for 0, checks that the process is there).
+        if unsafe { kill(pid, signal) } != 0 {
+            let error = std::io::Error::last_os_error();
+            let code = match error.raw_os_error() {
+                Some(1) => "EPERM",
+                Some(3) => "ESRCH",
+                _ => "EINVAL",
+            };
+
+            return Err(OpError::new(code, format!("kill {code}")));
+        }
+    }
+
+    Ok(Value::Bool(true))
 }
 
 /// Whether stdin, stdout and stderr are terminals.
@@ -500,6 +528,21 @@ impl<'a> Args<'a> {
                 Ok(number as u16)
             }
             _ => Err(self.wrong(index, "a port from 0 to 65535")),
+        }
+    }
+
+    /// A file path: text, or the bytes of a name that is not UTF-8 (Node takes a Buffer for
+    /// one), which go to the system as they are.
+    pub(crate) fn path(&mut self, index: usize) -> Result<PathBuf, OpError> {
+        match self.take(index) {
+            Value::String(text) => Ok(PathBuf::from(text)),
+            #[cfg(unix)]
+            Value::Bytes(bytes) => {
+                use std::os::unix::ffi::OsStringExt;
+
+                Ok(PathBuf::from(std::ffi::OsString::from_vec(bytes)))
+            }
+            _ => Err(self.wrong(index, "a path")),
         }
     }
 
@@ -773,7 +816,11 @@ pub(crate) fn fetch_error(error: &reqwest::Error, url: &str) -> OpError {
 }
 
 /// Node's error codes, so code written for Node checks `error.code` the same way.
-pub(crate) fn io_error(error: std::io::Error, action: &str, path: &str) -> OpError {
+pub(crate) fn io_error(
+    error: std::io::Error,
+    action: &str,
+    path: impl std::fmt::Display,
+) -> OpError {
     let code = match error.kind() {
         ErrorKind::NotFound => "ENOENT",
         ErrorKind::PermissionDenied => "EACCES",

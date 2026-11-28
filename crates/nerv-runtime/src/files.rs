@@ -4,6 +4,7 @@
 
 use std::fs::{FileTimes, Metadata};
 use std::io::Write;
+use std::path::Path;
 use std::time::{Duration, SystemTime};
 
 use nerv_engine::{OpError, Value};
@@ -16,45 +17,49 @@ pub type FileCall = Box<dyn FnOnce() -> Result<Value, OpError> + Send>;
 /// The call for the op `name`, or `None` when it is not a file call.
 pub fn call(name: &str, args: &mut Args) -> Option<Result<FileCall, OpError>> {
     let call: Result<FileCall, OpError> = match name {
-        "fs.readText" => args.string(0).map(|path| boxed(move || read_text(&path))),
-        "fs.readBytes" => args.string(0).map(|path| boxed(move || read_bytes(&path))),
+        "fs.readText" => args.path(0).map(|path| boxed(move || read_text(&path))),
+        "fs.readBytes" => args.path(0).map(|path| boxed(move || read_bytes(&path))),
         "fs.writeText" => args
-            .string(0)
+            .path(0)
             .and_then(|path| Ok((path, args.string(1)?)))
             .map(|(path, text)| boxed(move || write(&path, text.as_bytes(), false))),
         "fs.writeBytes" => args
-            .string(0)
+            .path(0)
             .and_then(|path| Ok((path, args.bytes(1)?)))
             .map(|(path, bytes)| boxed(move || write(&path, &bytes, false))),
         "fs.appendText" => args
-            .string(0)
+            .path(0)
             .and_then(|path| Ok((path, args.text_or_bytes(1)?)))
             .map(|(path, bytes)| boxed(move || write(&path, &bytes, true))),
-        "fs.stat" => args.string(0).map(|path| boxed(move || stat(&path, true))),
-        "fs.lstat" => args.string(0).map(|path| boxed(move || stat(&path, false))),
-        "fs.readDir" => args.string(0).map(|path| boxed(move || read_dir(&path))),
+        "fs.stat" => args.path(0).map(|path| boxed(move || stat(&path, true))),
+        "fs.lstat" => args.path(0).map(|path| boxed(move || stat(&path, false))),
+        "fs.readDir" => args.path(0).map(|path| boxed(move || read_dir(&path))),
         "fs.mkdir" => args
-            .string(0)
+            .path(0)
             .and_then(|path| Ok((path, args.flag(1)?)))
             .map(|(path, recursive)| boxed(move || make_dir(&path, recursive))),
         "fs.remove" => args
-            .string(0)
+            .path(0)
             .and_then(|path| Ok((path, args.flag(1)?)))
             .map(|(path, recursive)| boxed(move || remove(&path, recursive))),
         "fs.rename" => args
-            .string(0)
-            .and_then(|from| Ok((from, args.string(1)?)))
+            .path(0)
+            .and_then(|from| Ok((from, args.path(1)?)))
             .map(|(from, to)| boxed(move || rename(&from, &to))),
         "fs.copyFile" => args
-            .string(0)
-            .and_then(|from| Ok((from, args.string(1)?)))
+            .path(0)
+            .and_then(|from| Ok((from, args.path(1)?)))
             .map(|(from, to)| boxed(move || copy_file(&from, &to))),
-        "fs.exists" => args.string(0).map(|path| boxed(move || Ok(exists(&path)))),
+        "fs.exists" => args.path(0).map(|path| boxed(move || Ok(exists(&path)))),
         "fs.setTimes" => args
-            .string(0)
+            .path(0)
             .and_then(|path| Ok((path, args.number(1)?, args.number(2)?)))
             .map(|(path, atime, mtime)| boxed(move || set_times(&path, atime, mtime))),
-        "fs.realPath" => args.string(0).map(|path| boxed(move || real_path(&path))),
+        "fs.realPath" => args.path(0).map(|path| boxed(move || real_path(&path))),
+        "fs.chmod" => args
+            .path(0)
+            .and_then(|path| Ok((path, args.number(1)?)))
+            .map(|(path, mode)| boxed(move || chmod(&path, mode as u32))),
         _ => return None,
     };
 
@@ -65,21 +70,22 @@ fn boxed(call: impl FnOnce() -> Result<Value, OpError> + Send + 'static) -> File
     Box::new(call)
 }
 
-fn read_text(path: &str) -> Result<Value, OpError> {
-    let text = std::fs::read_to_string(path).map_err(|error| io_error(error, "read", path))?;
+fn read_text(path: &Path) -> Result<Value, OpError> {
+    let text =
+        std::fs::read_to_string(path).map_err(|error| io_error(error, "read", path.display()))?;
 
     Ok(Value::String(text))
 }
 
-fn read_bytes(path: &str) -> Result<Value, OpError> {
-    let bytes = std::fs::read(path).map_err(|error| io_error(error, "read", path))?;
+fn read_bytes(path: &Path) -> Result<Value, OpError> {
+    let bytes = std::fs::read(path).map_err(|error| io_error(error, "read", path.display()))?;
 
     Ok(Value::Bytes(bytes))
 }
 
-fn write(path: &str, bytes: &[u8], append: bool) -> Result<Value, OpError> {
+fn write(path: &Path, bytes: &[u8], append: bool) -> Result<Value, OpError> {
     if !append {
-        std::fs::write(path, bytes).map_err(|error| io_error(error, "write", path))?;
+        std::fs::write(path, bytes).map_err(|error| io_error(error, "write", path.display()))?;
 
         return Ok(Value::Undefined);
     }
@@ -90,20 +96,20 @@ fn write(path: &str, bytes: &[u8], append: bool) -> Result<Value, OpError> {
         .open(path)
         .and_then(|mut file| file.write_all(bytes));
 
-    appended.map_err(|error| io_error(error, "append to", path))?;
+    appended.map_err(|error| io_error(error, "append to", path.display()))?;
 
     Ok(Value::Undefined)
 }
 
-fn stat(path: &str, follow: bool) -> Result<Value, OpError> {
+fn stat(path: &Path, follow: bool) -> Result<Value, OpError> {
     let metadata = if follow {
         std::fs::metadata(path)
     } else {
         std::fs::symlink_metadata(path)
     }
-    .map_err(|error| io_error(error, "stat", path))?;
+    .map_err(|error| io_error(error, "stat", path.display()))?;
 
-    stat_value(&metadata).map_err(|error| io_error(error, "stat", path))
+    stat_value(&metadata).map_err(|error| io_error(error, "stat", path.display()))
 }
 
 fn stat_value(metadata: &Metadata) -> Result<Value, std::io::Error> {
@@ -143,8 +149,8 @@ fn mode(_metadata: &Metadata) -> f64 {
     0.0
 }
 
-fn read_dir(path: &str) -> Result<Value, OpError> {
-    let failed = |error| io_error(error, "read directory", path);
+fn read_dir(path: &Path) -> Result<Value, OpError> {
+    let failed = |error| io_error(error, "read directory", path.display());
     let dir = std::fs::read_dir(path).map_err(failed)?;
     let mut entries = Vec::new();
 
@@ -174,20 +180,20 @@ fn read_dir(path: &str) -> Result<Value, OpError> {
     Ok(Value::Array(items))
 }
 
-fn make_dir(path: &str, recursive: bool) -> Result<Value, OpError> {
+fn make_dir(path: &Path, recursive: bool) -> Result<Value, OpError> {
     let made = if recursive {
         std::fs::create_dir_all(path)
     } else {
         std::fs::create_dir(path)
     };
 
-    made.map_err(|error| io_error(error, "create directory", path))?;
+    made.map_err(|error| io_error(error, "create directory", path.display()))?;
 
     Ok(Value::Undefined)
 }
 
-fn remove(path: &str, recursive: bool) -> Result<Value, OpError> {
-    let failed = |error| io_error(error, "remove", path);
+fn remove(path: &Path, recursive: bool) -> Result<Value, OpError> {
+    let failed = |error| io_error(error, "remove", path.display());
     // The link itself is removed, never what it points at.
     let kind = std::fs::symlink_metadata(path).map_err(failed)?.file_type();
 
@@ -202,32 +208,43 @@ fn remove(path: &str, recursive: bool) -> Result<Value, OpError> {
     Ok(Value::Undefined)
 }
 
-fn rename(from: &str, to: &str) -> Result<Value, OpError> {
-    std::fs::rename(from, to)
-        .map_err(|error| io_error(error, "rename", &format!("{from} to {to}")))?;
+fn rename(from: &Path, to: &Path) -> Result<Value, OpError> {
+    std::fs::rename(from, to).map_err(|error| {
+        io_error(
+            error,
+            "rename",
+            format!("{} to {}", from.display(), to.display()),
+        )
+    })?;
 
     Ok(Value::Undefined)
 }
 
-fn copy_file(from: &str, to: &str) -> Result<Value, OpError> {
-    std::fs::copy(from, to).map_err(|error| io_error(error, "copy", &format!("{from} to {to}")))?;
+fn copy_file(from: &Path, to: &Path) -> Result<Value, OpError> {
+    std::fs::copy(from, to).map_err(|error| {
+        io_error(
+            error,
+            "copy",
+            format!("{} to {}", from.display(), to.display()),
+        )
+    })?;
 
     Ok(Value::Undefined)
 }
 
-fn exists(path: &str) -> Value {
+fn exists(path: &Path) -> Value {
     // An answer that cannot be found out (no permission to look) counts as "not there".
     Value::Bool(std::fs::exists(path).unwrap_or(false))
 }
 
-fn set_times(path: &str, atime_ms: f64, mtime_ms: f64) -> Result<Value, OpError> {
+fn set_times(path: &Path, atime_ms: f64, mtime_ms: f64) -> Result<Value, OpError> {
     let times = FileTimes::new()
         .set_accessed(system_time(atime_ms))
         .set_modified(system_time(mtime_ms));
 
     std::fs::File::open(path)
         .and_then(|file| file.set_times(times))
-        .map_err(|error| io_error(error, "set times of", path))?;
+        .map_err(|error| io_error(error, "set times of", path.display()))?;
 
     Ok(Value::Undefined)
 }
@@ -244,8 +261,24 @@ pub(crate) fn system_time(ms: f64) -> SystemTime {
     SystemTime::UNIX_EPOCH + whole + rest
 }
 
-fn real_path(path: &str) -> Result<Value, OpError> {
-    let real = std::fs::canonicalize(path).map_err(|error| io_error(error, "resolve", path))?;
+fn real_path(path: &Path) -> Result<Value, OpError> {
+    let real =
+        std::fs::canonicalize(path).map_err(|error| io_error(error, "resolve", path.display()))?;
 
     Ok(Value::String(real.to_string_lossy().into_owned()))
+}
+
+#[cfg(unix)]
+fn chmod(path: &Path, mode: u32) -> Result<Value, OpError> {
+    use std::os::unix::fs::PermissionsExt;
+
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+        .map_err(|error| io_error(error, "change the mode of", path.display()))?;
+
+    Ok(Value::Undefined)
+}
+
+#[cfg(not(unix))]
+fn chmod(_path: &str, _mode: u32) -> Result<Value, OpError> {
+    Ok(Value::Undefined)
 }

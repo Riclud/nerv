@@ -39,7 +39,7 @@ pub async fn listen(
 ) -> Result<Value, OpError> {
     let listener = tokio::net::TcpListener::bind((hostname.as_str(), port))
         .await
-        .map_err(|error| crate::ops::io_error(error, "listen on", &format!("{hostname}:{port}")))?;
+        .map_err(|error| crate::ops::io_error(error, "listen on", format!("{hostname}:{port}")))?;
 
     let address = listener
         .local_addr()

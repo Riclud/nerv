@@ -1,40 +1,43 @@
 import { op } from "nerv:internal/ops"
 
-export const readText = (path) => op("fs.readText", String(path))
+// A path is text, or the bytes of a name that is not UTF-8, which go to the system as they are.
+const pathOf = (path) => (path instanceof Uint8Array ? path : String(path))
 
-export const readBytes = (path) => op("fs.readBytes", String(path))
+export const readText = (path) => op("fs.readText", pathOf(path))
 
-export const writeText = (path, text) => op("fs.writeText", String(path), text)
+export const readBytes = (path) => op("fs.readBytes", pathOf(path))
 
-export const writeBytes = (path, bytes) => op("fs.writeBytes", String(path), bytes)
+export const writeText = (path, text) => op("fs.writeText", pathOf(path), text)
 
-export const appendText = (path, text) => op("fs.appendText", String(path), text)
+export const writeBytes = (path, bytes) => op("fs.writeBytes", pathOf(path), bytes)
 
-export const stat = (path) => op("fs.stat", String(path))
+export const appendText = (path, text) => op("fs.appendText", pathOf(path), text)
 
-export const lstat = (path) => op("fs.lstat", String(path))
+export const stat = (path) => op("fs.stat", pathOf(path))
 
-export const readDir = (path) => op("fs.readDir", String(path))
+export const lstat = (path) => op("fs.lstat", pathOf(path))
+
+export const readDir = (path) => op("fs.readDir", pathOf(path))
 
 export const mkdir = (path, { recursive = false } = {}) => {
-  return op("fs.mkdir", String(path), Boolean(recursive))
+  return op("fs.mkdir", pathOf(path), Boolean(recursive))
 }
 
 export const remove = (path, { recursive = false } = {}) => {
-  return op("fs.remove", String(path), Boolean(recursive))
+  return op("fs.remove", pathOf(path), Boolean(recursive))
 }
 
-export const rename = (from, to) => op("fs.rename", String(from), String(to))
+export const rename = (from, to) => op("fs.rename", pathOf(from), pathOf(to))
 
-export const copyFile = (from, to) => op("fs.copyFile", String(from), String(to))
+export const copyFile = (from, to) => op("fs.copyFile", pathOf(from), pathOf(to))
 
-export const exists = (path) => op("fs.exists", String(path))
+export const exists = (path) => op("fs.exists", pathOf(path))
 
 export const setTimes = (path, atimeMs, mtimeMs) => {
-  return op("fs.setTimes", String(path), atimeMs, mtimeMs)
+  return op("fs.setTimes", pathOf(path), atimeMs, mtimeMs)
 }
 
-export const realPath = (path) => op("fs.realPath", String(path))
+export const realPath = (path) => op("fs.realPath", pathOf(path))
 
 // How much a read takes when asked for no size, as Node's streams do.
 const CHUNK = 64 * 1024
@@ -129,7 +132,7 @@ export const open = async (path, options = {}) => {
   } = options ?? {}
 
   const flags = [read, write, append, create, truncate, createNew].map(Boolean)
-  const id = await op("fs.open", String(path), ...flags)
+  const id = await op("fs.open", pathOf(path), ...flags)
 
   return new FileHandle(CREATE, id)
 }

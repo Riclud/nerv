@@ -6,6 +6,8 @@ import { opSync } from "nerv:internal/ops"
 
 const { platform, arch, pid } = opSync("process.platform")
 
+const SIGNALS = { SIGHUP: 1, SIGINT: 2, SIGQUIT: 3, SIGABRT: 6, SIGKILL: 9, SIGPIPE: 13, SIGALRM: 14, SIGTERM: 15 }
+
 const NS_PER_MS = 1_000_000
 
 const hrtime = (previous = undefined) => {
@@ -64,6 +66,7 @@ export const process = {
   cwd,
   exit: (code = process.exitCode ?? 0) => exit(code),
   nextTick: (callback, ...rest) => queueMicrotask(() => callback(...rest)),
+  kill: (pid, signal = "SIGTERM") => opSync("process.signal", pid, typeof signal === "number" ? signal : SIGNALS[signal] ?? 15),
   hrtime,
   stdout: nodeStream(stdout, 1),
   stderr: nodeStream(stderr, 2),

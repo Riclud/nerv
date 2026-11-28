@@ -1,4 +1,4 @@
-import { opSync } from "nerv:internal/ops"
+import { op, opSync } from "nerv:internal/ops"
 import * as files from "nerv:fs"
 import { Buffer } from "node:buffer"
 import { dirname, resolve } from "node:path"
@@ -10,7 +10,8 @@ import { dirname, resolve } from "node:path"
 const toPath = (path) => {
   if (typeof path === "string") return path
 
-  if (path instanceof Uint8Array) return Buffer.from(path).toString()
+  // The bytes of a name that is not UTF-8 go to the system as they are, as in Node.
+  if (path instanceof Uint8Array) return path
 
   if (typeof path?.href === "string" && path.protocol === "file:") return decodeURIComponent(path.pathname)
 
@@ -162,10 +163,21 @@ export const readFileSync = (path, options = undefined) => {
   return decoded(opSync("fs.readBytes", toPath(path)), encoding)
 }
 
+// Node gives `mode` to a file it makes; one that was there keeps its own.
+const modeOf = (options) => (typeof options === "object" && options?.mode !== undefined ? Number(options.mode) : undefined)
+
 export const writeFileSync = (path, data, options = undefined) => {
   const [op, payload] = writeCall(data, options, false)
+  const mode = modeOf(options)
+  const fresh = mode !== undefined && !existsSync(path)
 
   opSync(op, toPath(path), payload)
+
+  if (fresh) opSync("fs.chmod", toPath(path), mode)
+}
+
+export const chmodSync = (path, mode) => {
+  opSync("fs.chmod", toPath(path), typeof mode === "string" ? parseInt(mode, 8) : Number(mode))
 }
 
 export const appendFileSync = (path, data, options = undefined) => {
@@ -204,8 +216,11 @@ export const readdirSync = (path, options = undefined) => {
 export const mkdirSync = (path, options = undefined) => {
   const recursive = typeof options === "object" && Boolean(options?.recursive)
   const first = recursive ? firstMissing(toPath(path), existsSync) : undefined
+  const mode = typeof options === "number" ? options : modeOf(options)
 
   opSync("fs.mkdir", toPath(path), recursive)
+
+  if (mode !== undefined) opSync("fs.chmod", toPath(path), mode)
 
   return first
 }
@@ -278,8 +293,15 @@ export const promises = {
   },
   writeFile: async (path, data, options = undefined) => {
     const [op, payload] = writeCall(data, options, false)
+    const mode = modeOf(options)
+    const fresh = mode !== undefined && !(await files.exists(toPath(path)))
 
     await (op === "fs.writeText" ? files.writeText(toPath(path), payload) : files.writeBytes(toPath(path), payload))
+
+    if (fresh) await promises.chmod(path, mode)
+  },
+  chmod: async (path, mode) => {
+    await op("fs.chmod", toPath(path), typeof mode === "string" ? parseInt(mode, 8) : Number(mode))
   },
   appendFile: async (path, data, options = undefined) => {
     const [, payload] = writeCall(data, options, true)
@@ -361,6 +383,7 @@ export const realpath = callback(promises.realpath)
 export const utimes = callback(promises.utimes)
 export const access = callback(promises.access)
 export const mkdtemp = callback(promises.mkdtemp)
+export const chmod = callback(promises.chmod)
 
 // Deprecated in Node and kept there: the callback gets only a boolean.
 export const exists = (path, done) => {
@@ -388,6 +411,7 @@ export default {
   utimesSync,
   accessSync,
   mkdtempSync,
+  chmodSync,
   promises,
   readFile,
   writeFile,
@@ -405,5 +429,6 @@ export default {
   utimes,
   access,
   mkdtemp,
+  chmod,
   exists,
 }
