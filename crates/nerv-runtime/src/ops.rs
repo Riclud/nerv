@@ -136,6 +136,13 @@ pub fn start(
                     .map(|()| Value::Undefined)
             })
         }
+        "net.fetchStart" => Box::pin(fetch_start(
+            resources,
+            args.string(0)?,
+            args.string(1)?,
+            args.pairs(2)?,
+        )),
+        "net.fetchFinish" => Box::pin(fetch_finish(resources, args.id(0)?)),
         "net.fetch" => Box::pin(fetch(
             resources,
             args.string(0)?,
@@ -852,6 +859,24 @@ async fn close(resources: Arc<Resources>, id: u64) -> Result<Value, OpError> {
 
 /// One HTTP request with redirects followed. It answers once the headers are in; the body
 /// stays behind as a resource for JS to read in pieces or all at once.
+/// A request as reqwest builds it, from what JS gave.
+fn request_of(
+    method: &str,
+    url: &str,
+    headers: Vec<(String, String)>,
+) -> Result<reqwest::RequestBuilder, OpError> {
+    let method = reqwest::Method::from_bytes(method.as_bytes())
+        .map_err(|_| OpError::new("EINVAL", format!("EINVAL: {method} is not an HTTP method")))?;
+
+    let mut request = client()?.request(method, url);
+
+    for (name, value) in headers {
+        request = request.header(name, value);
+    }
+
+    Ok(request)
+}
+
 async fn fetch(
     resources: Arc<Resources>,
     method: String,
@@ -859,21 +884,65 @@ async fn fetch(
     headers: Vec<(String, String)>,
     body: Option<Vec<u8>>,
 ) -> Result<Value, OpError> {
-    let failed = |error: reqwest::Error| fetch_error(&error, &url);
-    let method = reqwest::Method::from_bytes(method.as_bytes())
-        .map_err(|_| OpError::new("EINVAL", format!("EINVAL: {method} is not an HTTP method")))?;
-
-    let mut request = client()?.request(method, &url);
-
-    for (name, value) in headers {
-        request = request.header(name, value);
-    }
+    let mut request = request_of(&method, &url, headers)?;
 
     if let Some(body) = body {
         request = request.body(body);
     }
 
-    let response = request.send().await.map_err(failed)?;
+    let response = request
+        .send()
+        .await
+        .map_err(|error| fetch_error(&error, &url))?;
+
+    Ok(response_head(&resources, response))
+}
+
+/// Starts a request whose body JS writes in pieces: gives `{ upload, pending }`, the id to
+/// write the body to (and close at its end), and the id that `net.fetchFinish` waits on for
+/// the response. The request goes out while the body is still being written.
+async fn fetch_start(
+    resources: Arc<Resources>,
+    method: String,
+    url: String,
+    headers: Vec<(String, String)>,
+) -> Result<Value, OpError> {
+    let (upload, body) =
+        http_body_util::channel::Channel::<bytes::Bytes, std::convert::Infallible>::new(8);
+    let request = request_of(&method, &url, headers)?.body(reqwest::Body::wrap(body));
+
+    let sending = tokio::spawn(async move {
+        request
+            .send()
+            .await
+            .map_err(|error| fetch_error(&error, &url))
+    });
+
+    let upload = resources.add(Resource::Outgoing(upload));
+    let pending = resources.add(Resource::Pending(crate::resources::Sending(Some(sending))));
+
+    Ok(Value::Object(vec![
+        ("upload".into(), Value::Number(upload as f64)),
+        ("pending".into(), Value::Number(pending as f64)),
+    ]))
+}
+
+async fn fetch_finish(resources: Arc<Resources>, pending: u64) -> Result<Value, OpError> {
+    let sending = resources.take_pending(pending).await?;
+
+    resources.close(pending);
+
+    // A finish that is cancelled (the signal aborted) stops the request with it.
+    let _stop = crate::resources::AbortOnDrop(sending.abort_handle());
+    let response = sending
+        .await
+        .map_err(|error| OpError::new("EIO", format!("EIO: the request failed: {error}")))??;
+
+    Ok(response_head(&resources, response))
+}
+
+/// What JS gets of a response: its head, and the id its body is read from.
+fn response_head(resources: &Resources, response: reqwest::Response) -> Value {
     let status = response.status();
     let final_url = response.url().to_string();
     let headers = response
@@ -889,13 +958,13 @@ async fn fetch(
     let status_text = status.canonical_reason().unwrap_or_default().to_string();
     let body = resources.add(Resource::Body(response));
 
-    Ok(Value::Object(vec![
+    Value::Object(vec![
         ("status".into(), Value::Number(f64::from(status.as_u16()))),
         ("statusText".into(), Value::String(status_text)),
         ("url".into(), Value::String(final_url)),
         ("headers".into(), Value::Array(headers)),
         ("body".into(), Value::Number(body as f64)),
-    ]))
+    ])
 }
 
 /// The one HTTP client, made on the first fetch and shared by all of them.

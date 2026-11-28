@@ -537,25 +537,70 @@ export const bodySource = (response) => rawBody(response)
 // It resolves once the headers are in; the body stays in the runtime until it is read.
 // Aborting the signal rejects with its reason and stops the request, or, after the
 // response, every read of its body.
+// Sends a body that is a stream a piece at a time, while the request is already on its
+// way; the response comes back as for any other fetch. A failed or aborted body stops the
+// request.
+const sendStreamed = async (verb, url, headers, stream, signal) => {
+  const { upload, pending } = await op("net.fetchStart", verb, url, headers)
+  const finish = cancellableOp("net.fetchFinish", pending)
+
+  let failure = null
+
+  const pumping = (async () => {
+    try {
+      for await (const piece of stream) await op("res.write", upload, piece instanceof Uint8Array ? piece : new TextEncoder().encode(String(piece)))
+    } catch (error) {
+      failure = error
+      finish.cancel()
+      void op("res.close", pending)
+    } finally {
+      await op("res.close", upload)
+    }
+  })()
+
+  const sent = finish.promise.catch((cause) => {
+    throw new TypeError("fetch failed", { cause })
+  })
+
+  const stop = () => {
+    finish.cancel()
+    void op("res.close", pending)
+    void stream.cancel?.().catch(() => {})
+  }
+
+  const failed = pumping.then(() => {
+    if (failure) throw new TypeError("fetch failed: the request body failed", { cause: failure })
+
+    return new Promise(() => {})
+  })
+
+  const reply = await (signal ? raceAbort(Promise.race([sent, failed]), signal, stop) : Promise.race([sent, failed]))
+
+  return reply
+}
+
+// It resolves once the headers are in; the body stays in the runtime until it is read.
+// Aborting the signal rejects with its reason and stops the request, or, after the
+// response, every read of its body.
 export const fetch = async (input, init = {}) => {
   const request = input instanceof Request ? input : null
   const {
     method = request?.method ?? "GET",
     headers = request?.headers,
-    body = request ? await bodyOf(request) : null,
+    body = request ? bodyOf(request) : null,
     signal = request?.signal ?? null,
   } = init ?? {}
   const verb = String(method).toUpperCase()
   const requestHeaders = new Headers(headers)
-  const given = normalBody(body, requestHeaders)
-  const payload = given instanceof ReadableStream ? await readAllBytes(given) : given
+  const payload = normalBody(body, requestHeaders)
+  const url = request ? request.url : String(input)
 
   if (payload !== null && (verb === "GET" || verb === "HEAD")) {
     throw new TypeError(`a ${verb} request cannot have a body`)
   }
 
-  if (payload !== null && typeof payload !== "string" && !(payload instanceof Uint8Array)) {
-    throw new TypeError("a body must be a string, a Uint8Array or null")
+  if (payload !== null && typeof payload !== "string" && !(payload instanceof Uint8Array) && !(payload instanceof ReadableStream)) {
+    throw new TypeError("a body must be a string, a Uint8Array, a ReadableStream or null")
   }
 
   if (signal !== null && signal !== undefined && typeof signal.addEventListener !== "function") {
@@ -568,19 +613,9 @@ export const fetch = async (input, init = {}) => {
     requestHeaders.set("content-type", "text/plain;charset=UTF-8")
   }
 
-  const { promise, cancel } = cancellableOp(
-    "net.fetch",
-    verb,
-    request ? request.url : String(input),
-    [...requestHeaders],
-    payload,
-  )
-
-  const sent = promise.catch((cause) => {
-    throw new TypeError("fetch failed", { cause })
-  })
-
-  const reply = await (signal ? raceAbort(sent, signal, cancel) : sent)
+  const reply = payload instanceof ReadableStream
+    ? await sendStreamed(verb, url, [...requestHeaders], payload, signal)
+    : await sendWhole(verb, url, [...requestHeaders], payload, signal)
 
   const response = fromNetwork(reply, signal)
 
@@ -589,9 +624,22 @@ export const fetch = async (input, init = {}) => {
   return response
 }
 
-// Requests are sent whole for now, so a request's body is read before it goes.
-const bodyOf = async (request) => {
-  if (request.body === null) return null
+const sendWhole = (verb, url, headers, payload, signal) => {
+  const { promise, cancel } = cancellableOp("net.fetch", verb, url, headers, payload)
 
-  return request.bytes()
+  const sent = promise.catch((cause) => {
+    throw new TypeError("fetch failed", { cause })
+  })
+
+  return signal ? raceAbort(sent, signal, cancel) : sent
+}
+
+// A request's body as it goes on: text and bytes whole, anything that streams as a stream,
+// so a request that came to a server can be passed on without being read first.
+const bodyOf = (request) => {
+  const source = rawBody(request)
+
+  if (source === null || typeof source === "string" || source instanceof Uint8Array) return source
+
+  return request.body
 }

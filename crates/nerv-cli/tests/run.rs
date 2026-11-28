@@ -1026,6 +1026,21 @@ fn a_body_over_the_limit_is_refused_even_when_its_size_is_not_said() {
 }
 
 #[test]
+fn a_streamed_body_goes_out_as_it_is_written_and_a_proxy_passes_it_on() {
+    let output = run("http-upload.js");
+
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert_eq!(
+        text(&output.stdout),
+        r#"{"method":"POST","first":"first ","firstBeforeEnd":true,"header":null}
+{"method":"PUT","first":"via ","firstBeforeEnd":true,"header":"proxy"}
+["first second","via proxy"]
+["TypeError","the source broke"]
+"#
+    );
+}
+
+#[test]
 fn an_unref_timer_fires_but_does_not_keep_the_program_alive() {
     let output = run_with_internals("timer-unref.js");
 
@@ -1436,7 +1451,7 @@ true
 "EINVAL"
 "EINVAL"
 "a GET request cannot have a body"
-"a body must be a string, a Uint8Array or null"
+"a body must be a string, a Uint8Array, a ReadableStream or null"
 ["a, b","spaced",[["content-type","a, b"],["x-other","spaced"]]]
 [[["x-other","set"]],false]
 [["a","1"]]

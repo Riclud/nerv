@@ -14,6 +14,8 @@ pub enum Resource {
     Body(reqwest::Response),
     /// The body of a request that came to the server, cut off past the server's limit.
     Incoming(http_body_util::Limited<hyper::body::Incoming>),
+    /// A request whose body is still being written, until its response is asked for.
+    Pending(Sending),
     /// A port taken for a server that has not started taking requests yet.
     Bound(Option<std::net::TcpListener>),
     /// The body of a reply the server sends in pieces.
@@ -38,6 +40,26 @@ pub enum Resource {
     Stdin(tokio::io::Stdin),
     /// The way back for a reply; taken once it is sent.
     Reply(Option<tokio::sync::oneshot::Sender<hyper::Response<crate::http::ReplyBody>>>),
+}
+
+/// A request on its way; dropped before its response was taken, it stops the request.
+pub struct Sending(pub Option<tokio::task::JoinHandle<Result<reqwest::Response, OpError>>>);
+
+/// Stops a task when dropped: a request for as long as its response is waited on.
+pub struct AbortOnDrop(pub tokio::task::AbortHandle);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+impl Drop for Sending {
+    fn drop(&mut self) {
+        if let Some(handle) = &self.0 {
+            handle.abort();
+        }
+    }
 }
 
 // Each resource has its own lock, so reads of two files do not wait for each other, and two
@@ -105,6 +127,22 @@ impl Resources {
         }
 
         self.table().remove(&id).is_some()
+    }
+
+    pub async fn take_pending(
+        &self,
+        id: u64,
+    ) -> Result<tokio::task::JoinHandle<Result<reqwest::Response, OpError>>, OpError> {
+        let slot = self.get(id)?;
+        let mut resource = slot.lock().await;
+
+        match &mut *resource {
+            Resource::Pending(sending) => sending
+                .0
+                .take()
+                .ok_or_else(|| OpError::new("EBADF", "EBADF: the response was asked for already")),
+            _ => Err(OpError::new("EBADF", "EBADF: that is not a request")),
+        }
     }
 
     pub async fn take_bound(&self, id: u64) -> Result<std::net::TcpListener, OpError> {
