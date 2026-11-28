@@ -362,10 +362,16 @@ export class ReadableStream {
     const reader = this.getReader()
 
     const finish = async (value, cancel) => {
-      if (cancel) {
-        await reader.cancel(value)
-      } else {
+      if (!cancel) {
         reader.releaseLock()
+
+        return { value, done: true }
+      }
+
+      try {
+        await reader.cancel(value)
+      } catch {
+        // A stream that failed already has nothing left to cancel; the loop has its error.
       }
 
       return { value, done: true }
