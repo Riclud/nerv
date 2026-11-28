@@ -31,7 +31,7 @@ const server = await serve({
           headers: { "x-kind": "streamed" },
         })
       case "/slow":
-        await sleep(150)
+        await sleep(300)
 
         return new Response("slow")
       case "/moved":
@@ -85,11 +85,12 @@ const failed = await Promise.all([fetch(at("/throws")), fetch(at("/wrong"))])
 
 show(await Promise.all(failed.map(async (response) => [response.status, await response.text()])))
 
-// Requests are handled at the same time: two slow ones take as long as one.
+// Requests are handled at the same time: three slow ones take about as long as one, well
+// under the 900 ms they would take one after another.
 const started = performance.now()
 const slow = await Promise.all([fetch(at("/slow")), fetch(at("/slow")), fetch(at("/slow"))])
 
-show([await Promise.all(slow.map((response) => response.text())), performance.now() - started < 400])
+show([await Promise.all(slow.map((response) => response.text())), performance.now() - started < 800])
 
 await server.stop()
 
