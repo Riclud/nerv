@@ -432,6 +432,11 @@ impl SyncOps for Host {
                 std::fs::read_to_string("/proc/sys/kernel/hostname")
                     .map_or_else(|_| "localhost".to_string(), |name| name.trim().to_string()),
             )),
+            "os.memory" => Ok(crate::sys_info::memory()),
+            "os.uptime" => Ok(crate::sys_info::uptime()),
+            "os.loadavg" => Ok(crate::sys_info::load_average()),
+            "os.kernel" => crate::sys_info::kernel(),
+            "os.user" => Ok(crate::sys_info::user()),
             "os.parallelism" => Ok(Value::Number(
                 std::thread::available_parallelism().map_or(1, usize::from) as f64,
             )),

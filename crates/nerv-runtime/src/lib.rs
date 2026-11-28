@@ -13,6 +13,7 @@ mod ops;
 mod packages;
 mod resources;
 mod sqlite;
+mod sys_info;
 mod typescript;
 mod urls;
 mod watch;

@@ -1048,6 +1048,51 @@ fn a_bun_import_gives_the_members_of_the_global() {
 }
 
 #[test]
+fn node_fs_copies_links_and_globs_as_node_does() {
+    let output = run("node-fs-cp.js");
+    let expected =
+        std::fs::read_to_string(script("node-fs-cp.expected")).expect("the expected output");
+
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert_eq!(text(&output.stdout), expected);
+}
+
+#[test]
+fn node_os_tells_what_the_machine_is() {
+    let output = run("node-os-info.js");
+    let expected =
+        std::fs::read_to_string(script("node-os-info.expected")).expect("the expected output");
+
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert_eq!(text(&output.stdout), expected);
+}
+
+#[test]
+fn readline_gives_the_lines_of_standard_input_as_node_does() {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_nerv"))
+        .args(["run", script("readline.js").to_str().unwrap()])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("nerv starts");
+
+    let mut stdin = child.stdin.take().expect("stdin is piped");
+
+    stdin
+        .write_all(b"a\r\nbb\n\nlast")
+        .expect("the input is written");
+    drop(stdin);
+
+    let output = child.wait_with_output().expect("nerv ends");
+    let expected =
+        std::fs::read_to_string(script("readline.expected")).expect("the expected output");
+
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert_eq!(text(&output.stdout), expected);
+}
+
+#[test]
 fn child_process_and_process_events_print_what_node_prints() {
     let output = run("node-child-process.js");
     let expected = std::fs::read_to_string(script("node-child-process.expected"))
