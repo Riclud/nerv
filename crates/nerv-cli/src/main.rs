@@ -11,7 +11,8 @@ use engine_quickjs::{Embedding, QuickJs};
 use nerv_engine::{Output, ScriptError, Stream};
 use nerv_runtime::{Envelope, EventLoop, FileModules, Host, Launcher, Link};
 
-const USAGE: &str = "usage: nerv run <file> [args...]\n       nerv test [path...]";
+const USAGE: &str =
+    "usage: nerv run <file> [args...]\n       nerv <file> [args...]\n       nerv test [path...]";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -21,6 +22,10 @@ fn main() -> ExitCode {
             run(Path::new(file), script_args.to_vec())
         }
         [command, paths @ ..] if command == "test" => test::run(paths),
+        // `nerv app.ts`, as Bun and Node take it, for tools that start a runtime so.
+        [file, script_args @ ..] if Path::new(file).is_file() => {
+            run(Path::new(file), script_args.to_vec())
+        }
         _ => usage(),
     }
 }

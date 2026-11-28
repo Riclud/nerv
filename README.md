@@ -14,7 +14,8 @@ target/release/nerv run script.ts [args...]
 ```
 
 A script is an ES module, JavaScript or TypeScript. Relative imports work, top-level `await`
-works, and timers and `console` are there.
+works, and timers and `console` are there. `nerv script.ts` without `run` does the same,
+for tools that start a runtime the way they start Bun or Node.
 
 ### Packages
 

@@ -119,7 +119,7 @@ fn wrong_arguments_print_usage() {
         assert_eq!(output.status.code(), Some(2));
         assert_eq!(
             text(&output.stderr),
-            "usage: nerv run <file> [args...]\n       nerv test [path...]\n"
+            "usage: nerv run <file> [args...]\n       nerv <file> [args...]\n       nerv test [path...]\n"
         );
     }
 }
@@ -975,6 +975,16 @@ fn standard_input_is_read_in_pieces() {
 
     assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
     assert_eq!(text(&output.stdout), "200017 \"héllo wörld \" true\n");
+}
+
+#[test]
+fn a_file_given_without_run_is_run() {
+    let output = nerv(&[script("hello.js").to_str().unwrap()]);
+    let with_run = run("hello.js");
+
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert_eq!(output.stdout, with_run.stdout);
+    assert_eq!(nerv(&["no-such-file.js"]).status.code(), Some(2));
 }
 
 #[test]
