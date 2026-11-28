@@ -233,7 +233,8 @@ A worker runs on a thread of its own with its own engine, so a long computation 
 leaves the main thread free. Messages are copied, not shared: plain objects, arrays, text,
 numbers, booleans, null and `Uint8Array`s. An error in the worker, or one loading it,
 comes to `onerror`. A worker keeps the program alive until it ends (`close()` in it),
-`terminate()` lets it go, or `unref()` lets the program end without it.
+`terminate()` stops it where it is (even in a loop that never yields), or `unref()` lets
+the program end without it.
 
 ### `nerv:hash`
 
