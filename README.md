@@ -45,14 +45,19 @@ is checked against Node 26: the test prints the same thing on both.
   `inherits`, `deprecate`, `types`, `isDeepStrictEqual`, `TextEncoder`/`TextDecoder`.
 - `events`: `EventEmitter` with Node's order and error rules, and `once`.
 - `os`: `EOL`, `platform`, `arch`, `type`, `homedir`, `tmpdir`, `hostname`,
-  `networkInterfaces`, `availableParallelism`.
+  `networkInterfaces`, `availableParallelism`, `totalmem`, `freemem` (MemAvailable, as libuv),
+  `uptime`, `loadavg`, `release`, `version`, `machine`, `userInfo`.
 - `buffer`: `Buffer` (also a global) with utf8, hex, base64, base64url, latin1, ascii and
   utf16le, slices over the same memory, numbers read and written.
 - `fs` and `fs/promises`: the `*Sync` functions, the promises and the callbacks, with
   `Stats` and `Dirent`. The `*Sync` ones block as in Node; `nerv:fs` never does.
   `watch` (and `fs/promises` `watch`) runs on inotify, Linux only, with `recursive`; an open
   watcher keeps the program alive until `close()`. `unref()` pauses delivery until `ref()`.
+  `cpSync` (and `cp`: `recursive`, `force`, `errorOnExist`, `filter`, `dereference`,
+  `verbatimSymlinks`), `symlink`, `readlink` and `globSync` (`*`, `?`, `**`, a `cwd`).
   No streams yet.
+- `readline`: `createInterface({ input })` gives `line` events, `close` and the lines as an
+  async iterator; no prompt or terminal editing.
 - `crypto`: `createHash` and `createHmac` (sha1, sha256, sha384, sha512; no md5),
   `hash`, `randomBytes`, `randomInt`, `randomUUID`, `timingSafeEqual`.
 - `url`: `URL`, `URLSearchParams`, `fileURLToPath`, `pathToFileURL`.
@@ -85,7 +90,8 @@ function reads the same on every run; that makes it big (38 MB for that compiler
 has what such code reaches for: `Bun.file` (`text`, `json`, `bytes`, `stream`, `exists`,
 `size`, `delete`), `Bun.write` (text, bytes, a `Blob`, a `Response` or another file, which
 is copied), `Bun.CryptoHasher`, `Bun.spawn` and `Bun.spawnSync`, `Bun.argv`, `Bun.env` and
-`Bun.sleep`. `import.meta.dir`, `path` and `file` are there as well as Node's `dirname`
+`Bun.sleep`; `import { spawnSync } from "bun"` gives the same members. A
+`with { type: "text" }` import gives the file as a string. `import.meta.dir`, `path` and `file` are there as well as Node's `dirname`
 and `filename`. `nerv test` runs in UTC unless `TZ` is set, as `bun test` does.
 
 ARK's own test suite, written for Bun, runs on nerv unchanged: 84 of its 85 tests pass.
