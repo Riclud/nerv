@@ -44,8 +44,8 @@ needs abstracting shows up once there is a second engine, not before.
     `react-dom/server` and `typescript` stop at. Each one only as far as real packages
     need it. Done, with `crypto`, `url`, `URL` and the small globals; each checked
     against Node 26. TypeScript's compiler runs.
-11. **Writing out.** `process.stdout.write` and `stderr` without a newline (done), and
-    `WritableStream` for files.
+11. **Writing out.** `process.stdout.write` and `stderr` without a newline, and
+    `WritableStream`, `TransformStream` and piping. Done.
 12. **Serving.** An HTTP server on Tokio with `Request` and `Response`, the first piece
     of ARK's server. Done: `nerv:http` on hyper, about 24k requests a second.
 13. **SQLite.** `nerv:sqlite` on rusqlite, and `bun:sqlite` over it, for ARK's core.

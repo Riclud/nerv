@@ -97,7 +97,7 @@ Besides `fetch`, `AbortController`, `ReadableStream` and the rest above: `URL` a
 `MessageEvent`, `ErrorEvent`, and `Intl.Collator`, by ICU4X's collator, which also makes
 `localeCompare` follow the locale (the system's by default, from `LC_ALL`, `LC_COLLATE` or
 `LANG`, as in Node). Not there: the rest of `Intl` and `WebAssembly` (QuickJS has
-neither), `FormData`, writable and transform streams.
+neither) and `FormData`. Streams: readable, writable and transform, with `pipeTo`, `pipeThrough`, `tee` and the text encoding streams; byte streams with BYOB readers are not here.
 
 `nerv:internal/*` modules are nerv's own and cannot be imported.
 
@@ -148,8 +148,10 @@ about 7 MB.
 
 A global, as in the standard, for plain chunks: a source with `start`, `pull` and `cancel`,
 a queue with a high water mark, `getReader()`, `cancel()`, `locked`, `for await` and
-`ReadableStream.from(iterable)`. Byte streams with BYOB readers, `tee`, `pipeTo` and
-writable streams are not there yet.
+`ReadableStream.from(iterable)`, `tee`, `pipeTo` and `pipeThrough`. `WritableStream`
+and `TransformStream` are there too, with `TextEncoderStream` and `TextDecoderStream`
+(`TextDecoder` decodes in pieces with `{ stream: true }`). Byte streams with BYOB readers
+are not.
 
 ### `console`
 
