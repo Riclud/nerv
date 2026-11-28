@@ -29,6 +29,13 @@ needs abstracting shows up once there is a second engine, not before.
 4. **First modules.** `nerv:fs`, timers, `fetch`: enough to write real scripts.
 5. **Something real.** A tool that hashes a folder with sha256, compared with the same
    script on Bun: what is missing and what is slow.
+6. **A script cannot take the runtime down.** `exit` stops the script, not the process,
+   and an uncaught error in one test fails that test, not its file.
+7. **Time and cancelling.** `performance.now`, `AbortController` and `AbortSignal.timeout`
+   for `fetch` and timers.
+8. **Streams and buffers.** Bodies and files read in pieces; bytes cross between Rust and
+   JS without being copied.
+9. **Packages.** Bare imports from `node_modules` and `package.json`.
 
 From the first day:
 
