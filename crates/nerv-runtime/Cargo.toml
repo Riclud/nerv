@@ -11,4 +11,5 @@ oxc.workspace = true
 oxc_sourcemap.workspace = true
 reqwest.workspace = true
 rustls.workspace = true
+sha2.workspace = true
 tokio.workspace = true

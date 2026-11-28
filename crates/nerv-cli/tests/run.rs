@@ -270,6 +270,53 @@ fn process_gives_arguments_environment_and_exit() {
 }
 
 #[test]
+fn sha256_matches_known_digests_and_sha256sum() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("hash-{}", std::process::id()));
+
+    std::fs::create_dir_all(&dir).expect("the temp directory is made");
+
+    // Not a multiple of the 1 MiB chunk, and not repeating inside a chunk.
+    let big: Vec<u8> = (0..3 * 1024 * 1024 + 12_345_u32)
+        .map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8)
+        .collect();
+    let big_path = dir.join("big.bin");
+    let empty_path = dir.join("empty.bin");
+
+    std::fs::write(&big_path, &big).expect("the big file is written");
+    std::fs::write(&empty_path, b"").expect("the empty file is written");
+
+    let expected = Command::new("sha256sum")
+        .arg(&big_path)
+        .output()
+        .expect("sha256sum runs");
+    let expected = text(&expected.stdout);
+    let expected = expected.split_whitespace().next().expect("a digest");
+
+    let output = Command::new(env!("CARGO_BIN_EXE_nerv"))
+        .arg("run")
+        .arg(script("hash.js"))
+        .args([&big_path, &empty_path, &dir.join("missing"), &dir])
+        .output()
+        .expect("nerv starts");
+
+    std::fs::remove_dir_all(&dir).expect("the temp directory is removed");
+
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert_eq!(
+        text(&output.stdout),
+        format!(
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\n\
+             ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\n\
+             e58f1e8c55fa105bdd3f40e5037eb0b039b5998d52c05e6cd98878dd2da5cab2\n\
+             ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\n\
+             true\n{expected}\n\
+             e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\n\
+             ENOENT\nEISDIR\nEINVAL\nTypeError\n"
+        )
+    );
+}
+
+#[test]
 fn modules_know_their_url_and_whether_they_are_main() {
     let output = run("meta.js");
 

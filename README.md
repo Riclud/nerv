@@ -47,6 +47,17 @@ import { args, cwd, env, execPath, exit, scriptPath } from "nerv:process"
 snapshot of the environment taken on import. `exit(code = 0)` flushes what was printed and
 ends the process at once: pending timers, ops and the rest of the script are dropped.
 
+### `nerv:hash`
+
+```ts
+import { sha256, sha256File } from "nerv:hash"
+
+sha256("abc") // a string is hashed as UTF-8; a Uint8Array works too
+await sha256File("big.iso") // read and hashed in Rust, 1 MiB at a time
+```
+
+Both give the lowercase hex digest. `sha256File` fails with the same `code`s as `nerv:fs`.
+
 ### `fetch`
 
 A global, with `Headers` and `Response`.

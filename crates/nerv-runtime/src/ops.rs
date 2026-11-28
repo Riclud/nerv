@@ -3,13 +3,14 @@
 
 use std::fs::{FileTimes, Metadata};
 use std::future::Future;
-use std::io::{ErrorKind, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::OnceLock;
 use std::time::{Duration, SystemTime};
 
 use nerv_engine::{OpError, SyncOps, Value};
+use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt;
 
 use crate::RunError;
@@ -37,6 +38,7 @@ pub fn start(name: &str, args: Vec<Value>) -> Result<OpFuture, OpError> {
         "fs.exists" => Box::pin(exists(args.string(0)?)),
         "fs.setTimes" => Box::pin(set_times(args.string(0)?, args.number(1)?, args.number(2)?)),
         "fs.realPath" => Box::pin(real_path(args.string(0)?)),
+        "hash.sha256File" => Box::pin(sha256_file(args.string(0)?)),
         "net.fetch" => Box::pin(fetch(
             args.string(0)?,
             args.string(1)?,
@@ -93,6 +95,7 @@ impl SyncOps for Host {
             "process.scriptPath" => Ok(path_value(&self.script_path)),
             "process.env" => Ok(environment()),
             "process.cwd" => cwd(),
+            "hash.sha256" => Ok(Value::String(sha256(&args.text_or_bytes(0)?))),
             "process.exit" => exit(args.exit_code(0)?),
             _ => Err(no_such_op(name)),
         }
@@ -208,6 +211,15 @@ impl<'a> Args<'a> {
         }
     }
 
+    /// Text (taken as its UTF-8 bytes) or bytes.
+    fn text_or_bytes(&mut self, index: usize) -> Result<Vec<u8>, OpError> {
+        match self.take(index) {
+            Value::String(text) => Ok(text.into_bytes()),
+            Value::Bytes(bytes) => Ok(bytes),
+            _ => Err(self.wrong(index, "a string or a Uint8Array")),
+        }
+    }
+
     fn flag(&mut self, index: usize) -> Result<bool, OpError> {
         match self.take(index) {
             Value::Bool(flag) => Ok(flag),
@@ -255,6 +267,48 @@ async fn read_bytes(path: String) -> Result<Value, OpError> {
         .map_err(|error| io_error(error, "read", &path))?;
 
     Ok(Value::Bytes(bytes))
+}
+
+/// The SHA-256 of a file as lowercase hex. The bytes are read and hashed on a blocking
+/// thread, a chunk at a time, and never reach JS.
+async fn sha256_file(path: String) -> Result<Value, OpError> {
+    let target = path.clone();
+    let hashed =
+        tokio::task::spawn_blocking(move || hash_reader(&mut std::fs::File::open(target)?))
+            .await
+            .map_err(|error| OpError::new("EIO", format!("EIO: cannot hash {path}: {error}")))?;
+
+    hashed
+        .map(Value::String)
+        .map_err(|error| io_error(error, "hash", &path))
+}
+
+const CHUNK: usize = 1024 * 1024;
+
+fn hash_reader(reader: &mut impl Read) -> Result<String, std::io::Error> {
+    let mut hasher = Sha256::new();
+    let mut chunk = vec![0; CHUNK];
+
+    loop {
+        let read = match reader.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(read) => read,
+            Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        };
+
+        hasher.update(&chunk[..read]);
+    }
+
+    Ok(hex(&hasher.finalize()))
+}
+
+fn sha256(data: &[u8]) -> String {
+    hex(&Sha256::digest(data))
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 async fn write_text(path: String, text: String) -> Result<Value, OpError> {
