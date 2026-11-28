@@ -34,8 +34,6 @@ pub fn start(name: &str, args: Vec<Value>) -> Result<OpFuture, OpError> {
         "fs.exists" => Box::pin(exists(args.string(0)?)),
         "fs.setTimes" => Box::pin(set_times(args.string(0)?, args.number(1)?, args.number(2)?)),
         "fs.realPath" => Box::pin(real_path(args.string(0)?)),
-        "text.encode" => Box::pin(encode_text(args.string(0)?)),
-        "text.decode" => Box::pin(decode_text(args.bytes(0)?)),
         "net.fetch" => Box::pin(fetch(
             args.string(0)?,
             args.string(1)?,
@@ -361,20 +359,6 @@ async fn real_path(path: String) -> Result<Value, OpError> {
         .map_err(|error| io_error(error, "resolve", &path))?;
 
     Ok(Value::String(real.to_string_lossy().into_owned()))
-}
-
-async fn encode_text(text: String) -> Result<Value, OpError> {
-    Ok(Value::Bytes(text.into_bytes()))
-}
-
-/// The UTF-8 text of `bytes`, like `TextDecoder` does it: a leading byte order mark goes
-/// and bad sequences become U+FFFD. QuickJS has no `TextDecoder` of its own.
-async fn decode_text(bytes: Vec<u8>) -> Result<Value, OpError> {
-    let text = String::from_utf8_lossy(&bytes);
-
-    Ok(Value::String(
-        text.strip_prefix('\u{feff}').unwrap_or(&text).to_string(),
-    ))
 }
 
 /// One HTTP request with redirects followed. The whole body is buffered before JS sees

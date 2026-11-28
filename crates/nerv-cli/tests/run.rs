@@ -522,3 +522,15 @@ true
 "#
     );
 }
+
+#[test]
+fn text_is_encoded_and_decoded_as_utf8() {
+    let output = run("text.js");
+
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert_eq!(
+        text(&output.stdout),
+        "Uint8Array 18\nпривет, nerv\nA\n2\nA\u{fffd}B\n12 \n\
+         TypeError the data is not valid UTF-8\nRangeError\n"
+    );
+}

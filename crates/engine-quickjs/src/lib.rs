@@ -5,6 +5,7 @@ mod modules;
 mod ops;
 mod rejections;
 mod stack;
+mod text;
 mod timers;
 
 use std::rc::Rc;
@@ -58,6 +59,7 @@ impl QuickJs {
 
         context.with(|ctx| {
             console::install(&ctx, output, modules.clone())
+                .and_then(|()| text::install(&ctx))
                 .and_then(|()| timers::install(&ctx, timers.clone(), scheduler.clone()))
                 .and_then(|()| ops::install(&ctx, ops.clone(), scheduler))
                 .map_err(|err| failure(&ctx, err, modules.as_ref()))

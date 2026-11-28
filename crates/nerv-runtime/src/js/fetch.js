@@ -156,7 +156,7 @@ export class Response {
 
     if (typeof body === "string") return body
 
-    return op("text.decode", body)
+    return new TextDecoder().decode(body)
   }
 
   async json() {
@@ -168,7 +168,7 @@ export class Response {
 
     if (body === null) return new Uint8Array(0)
 
-    if (typeof body === "string") return op("text.encode", body)
+    if (typeof body === "string") return new TextEncoder().encode(body)
 
     return body
   }
