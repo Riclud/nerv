@@ -180,70 +180,31 @@ const isBody = (body) => {
   return body === null || typeof body === "string" || body instanceof Uint8Array || body instanceof ReadableStream
 }
 
-let fromNetwork
+let setBody
+let rawBody
 
-export class Response {
+// What Request and Response share: a body read once, as text, JSON, bytes or a stream.
+class Body {
   // A string, a Uint8Array, a ReadableStream, a NetworkBody or null.
   #body
   #stream = null
   #used = false
-  #status
-  #statusText
-  #headers
 
-  constructor(body = null, init = {}) {
-    const { status = 200, statusText = "", headers = undefined } = init ?? {}
-
-    if (!Number.isInteger(status) || status < 200 || status > 599) {
-      throw new RangeError(`invalid response status: ${status}`)
-    }
-
+  constructor(body) {
     if (!isBody(body)) {
       throw new TypeError(`a body must be ${BODY_TYPES}`)
     }
 
     this.#body = body
-    this.#status = status
-    this.#statusText = String(statusText)
-    this.#headers = new Headers(headers)
-
-    if (typeof body === "string" && !this.#headers.has("content-type")) {
-      this.#headers.set("content-type", "text/plain;charset=UTF-8")
-    }
   }
 
   static {
-    fromNetwork = (reply, signal) => {
-      const response = new Response(null, {
-        status: reply.status,
-        statusText: reply.statusText,
-        headers: reply.headers,
-      })
-
-      response.#body = new NetworkBody(reply.body, signal)
-
-      return response
+    setBody = (owner, body) => {
+      owner.#body = body
     }
-  }
 
-  get status() {
-    return this.#status
-  }
-
-  get statusText() {
-    return this.#statusText
-  }
-
-  get ok() {
-    return this.#status >= 200 && this.#status <= 299
-  }
-
-  get headers() {
-    return this.#headers
-  }
-
-  get url() {
-    return urls.get(this) ?? ""
+    // What the body is made of, without making a stream of it.
+    rawBody = (owner) => (owner.#stream ? owner.#stream : owner.#body)
   }
 
   /** The body as a stream of Uint8Arrays, or null when there is none. */
@@ -326,7 +287,7 @@ export class Response {
   // A body can be read once, like in the standard; the second read is a TypeError.
   #consume() {
     if (this.bodyUsed || this.#streamMade()?.locked) {
-      throw new TypeError("the body of this response was already read")
+      throw new TypeError(`the body of this ${this instanceof Request ? "request" : "response"} was already read`)
     }
 
     this.#used = true
@@ -335,19 +296,188 @@ export class Response {
   }
 }
 
+let fromNetwork
+
+export class Response extends Body {
+  #status
+  #statusText
+  #headers
+
+  constructor(body = null, init = {}) {
+    super(body)
+
+    const { status = 200, statusText = "", headers = undefined } = init ?? {}
+
+    if (!Number.isInteger(status) || status < 200 || status > 599) {
+      throw new RangeError(`invalid response status: ${status}`)
+    }
+
+    this.#status = status
+    this.#statusText = String(statusText)
+    this.#headers = new Headers(headers)
+
+    if (typeof body === "string" && !this.#headers.has("content-type")) {
+      this.#headers.set("content-type", "text/plain;charset=UTF-8")
+    }
+  }
+
+  static {
+    fromNetwork = (reply, signal) => {
+      const response = new Response(null, {
+        status: reply.status,
+        statusText: reply.statusText,
+        headers: reply.headers,
+      })
+
+      setBody(response, new NetworkBody(reply.body, signal))
+
+      return response
+    }
+  }
+
+  /** A response with `value` as JSON, and the content type that says so. */
+  static json(value, init = {}) {
+    const headers = new Headers(init?.headers)
+
+    if (!headers.has("content-type")) headers.set("content-type", "application/json")
+
+    return new Response(JSON.stringify(value), { ...init, headers })
+  }
+
+  static redirect(url, status = 302) {
+    if (![301, 302, 303, 307, 308].includes(status)) throw new RangeError(`invalid redirect status: ${status}`)
+
+    return new Response(null, { status, headers: { location: String(url) } })
+  }
+
+  get status() {
+    return this.#status
+  }
+
+  get statusText() {
+    return this.#statusText
+  }
+
+  get ok() {
+    return this.#status >= 200 && this.#status <= 299
+  }
+
+  get headers() {
+    return this.#headers
+  }
+
+  get url() {
+    return urls.get(this) ?? ""
+  }
+}
+
+// The methods the standard writes in capitals whatever the case they were given in.
+const NORMALIZED = ["DELETE", "GET", "HEAD", "OPTIONS", "POST", "PUT"]
+
+let incoming
+
+// Marks a request made from one that came to the server: its parts are trusted as they are.
+const INCOMING = Symbol("incoming")
+
+export class Request extends Body {
+  #method
+  #url
+  #headers = null
+  // The header pairs of a request that came in, made into Headers when first asked for.
+  #pairs = null
+  #signal
+
+  constructor(input, init = {}) {
+    if (input === INCOMING) {
+      super(null)
+
+      if (init.body !== null) setBody(this, new NetworkBody(init.body, null))
+
+      this.#method = init.method
+      this.#url = init.url
+      this.#pairs = init.headers
+      this.#signal = null
+
+      return
+    }
+
+    const from = input instanceof Request ? input : null
+    const { method = from?.method ?? "GET", headers = from?.headers, body = null, signal = from?.signal ?? null } = init ?? {}
+    const upper = String(method).toUpperCase()
+    const verb = NORMALIZED.includes(upper) ? upper : String(method)
+
+    if (body !== null && body !== undefined && (verb === "GET" || verb === "HEAD")) {
+      throw new TypeError(`a ${verb} request cannot have a body`)
+    }
+
+    super(body ?? null)
+
+    this.#method = verb
+    this.#url = from ? from.url : new URL(String(input)).href
+    this.#headers = new Headers(headers)
+    this.#signal = signal
+
+    if (typeof body === "string" && !this.#headers.has("content-type")) {
+      this.#headers.set("content-type", "text/plain;charset=UTF-8")
+    }
+  }
+
+  static {
+    incoming = (raw) => new Request(INCOMING, raw)
+  }
+
+  get method() {
+    return this.#method
+  }
+
+  get url() {
+    return this.#url
+  }
+
+  get headers() {
+    this.#headers ??= new Headers(this.#pairs)
+
+    return this.#headers
+  }
+
+  // A signal that never aborts when none was given, as the standard has it.
+  get signal() {
+    this.#signal ??= new AbortController().signal
+
+    return this.#signal
+  }
+
+  get [Symbol.toStringTag]() {
+    return "Request"
+  }
+}
+
+/** A request that came to `nerv:http`'s server, with its body left in the runtime. */
+export const requestFrom = (raw) => incoming(raw)
+
+/** The body of a response as it was given: text, bytes, a stream, or null. */
+export const bodySource = (response) => rawBody(response)
+
 // It resolves once the headers are in; the body stays in the runtime until it is read.
 // Aborting the signal rejects with its reason and stops the request, or, after the
 // response, every read of its body.
 export const fetch = async (input, init = {}) => {
-  const { method = "GET", headers = undefined, body = null, signal = null } = init ?? {}
+  const request = input instanceof Request ? input : null
+  const {
+    method = request?.method ?? "GET",
+    headers = request?.headers,
+    body = request ? await bodyOf(request) : null,
+    signal = request?.signal ?? null,
+  } = init ?? {}
   const verb = String(method).toUpperCase()
   const requestHeaders = new Headers(headers)
+  const payload = body instanceof ReadableStream ? await readAllBytes(body) : body
 
-  if (body !== null && (verb === "GET" || verb === "HEAD")) {
+  if (payload !== null && (verb === "GET" || verb === "HEAD")) {
     throw new TypeError(`a ${verb} request cannot have a body`)
   }
 
-  if (body !== null && typeof body !== "string" && !(body instanceof Uint8Array)) {
+  if (payload !== null && typeof payload !== "string" && !(payload instanceof Uint8Array)) {
     throw new TypeError("a body must be a string, a Uint8Array or null")
   }
 
@@ -357,23 +487,34 @@ export const fetch = async (input, init = {}) => {
 
   signal?.throwIfAborted()
 
+  if (typeof payload === "string" && !requestHeaders.has("content-type")) {
+    requestHeaders.set("content-type", "text/plain;charset=UTF-8")
+  }
+
   const { promise, cancel } = cancellableOp(
     "net.fetch",
     verb,
-    String(input),
+    request ? request.url : String(input),
     [...requestHeaders],
-    body,
+    payload,
   )
 
-  const request = promise.catch((cause) => {
+  const sent = promise.catch((cause) => {
     throw new TypeError("fetch failed", { cause })
   })
 
-  const reply = await (signal ? raceAbort(request, signal, cancel) : request)
+  const reply = await (signal ? raceAbort(sent, signal, cancel) : sent)
 
   const response = fromNetwork(reply, signal)
 
   urls.set(response, reply.url)
 
   return response
+}
+
+// Requests are sent whole for now, so a request's body is read before it goes.
+const bodyOf = async (request) => {
+  if (request.body === null) return null
+
+  return request.bytes()
 }

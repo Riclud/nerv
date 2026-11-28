@@ -1,4 +1,4 @@
 // The same objects as the globals, so a Response from either place is one class.
-const { fetch, Headers, Response } = globalThis
+const { fetch, Headers, Request, Response } = globalThis
 
-export { fetch, Headers, Response }
+export { fetch, Headers, Request, Response }
