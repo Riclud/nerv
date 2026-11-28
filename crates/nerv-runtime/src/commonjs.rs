@@ -57,6 +57,8 @@ pub enum Kind {
     CommonJs,
     Json,
     Module,
+    /// One of nerv's modules, or its copy of one of Node's.
+    Builtin,
 }
 
 impl Kind {
@@ -65,6 +67,7 @@ impl Kind {
             Self::CommonJs => "commonjs",
             Self::Json => "json",
             Self::Module => "module",
+            Self::Builtin => "builtin",
         }
     }
 }
@@ -318,16 +321,18 @@ fn is_identifier(name: &str) -> bool {
 
 /// What `require(specifier)` in the file `from` loads, as Node finds it.
 pub fn resolve(from: &Path, specifier: &str) -> Result<(PathBuf, Kind), String> {
-    if specifier.starts_with("nerv:") {
-        return Err(format!(
-            "'{specifier}' is an ES module; import it, since require cannot wait for it"
-        ));
+    if crate::modules::is_public_builtin(specifier) {
+        return Ok((PathBuf::from(specifier), Kind::Builtin));
+    }
+
+    if let Some(name) = crate::modules::node_builtin(specifier) {
+        return Ok((PathBuf::from(name), Kind::Builtin));
     }
 
     let bare = specifier.strip_prefix("node:").unwrap_or(specifier);
 
     if specifier.starts_with("node:") || NODE_BUILTINS.contains(&bare) {
-        return Err(format!("Node's module '{bare}' is not here"));
+        return Err(format!("Node's module '{bare}' is not here yet"));
     }
 
     let dir = from.parent().unwrap_or(Path::new("/"));

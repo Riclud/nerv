@@ -10,7 +10,7 @@ use oxc_sourcemap::SourceMap;
 use crate::{commonjs, packages, typescript};
 
 /// Modules that ship inside nerv, by name.
-const BUILTINS: [(&str, &str); 13] = [
+const BUILTINS: &[(&str, &str)] = &[
     ("nerv:fs", include_str!("js/fs.js")),
     ("nerv:hash", include_str!("js/hash.js")),
     ("nerv:test", include_str!("js/test.js")),
@@ -29,6 +29,10 @@ const BUILTINS: [(&str, &str); 13] = [
         "nerv:internal/node-process",
         include_str!("js/node-process.js"),
     ),
+    ("node:path", include_str!("js/node/path.js")),
+    ("node:util", include_str!("js/node/util.js")),
+    ("node:events", include_str!("js/node/events.js")),
+    ("node:os", include_str!("js/node/os.js")),
     (PRELUDE, include_str!("js/prelude.js")),
 ];
 
@@ -71,7 +75,11 @@ impl Modules for FileModules {
         if specifier.starts_with(INTERNAL) {
             let wrapper = specifier == commonjs::LOADER && self.commonjs.borrow().contains(base);
 
-            if !base.starts_with("nerv:") && !wrapper && !self.expose_internals {
+            // nerv's own modules: its builtins, Node's copies among them, and the modules the
+            // engine makes up to load one (`nerv:lazy:*`, `nerv:sync:*`).
+            let own = base.starts_with("nerv:") || builtin(base).is_some();
+
+            if !own && !wrapper && !self.expose_internals {
                 return Err(format!(
                     "'{specifier}' is internal to nerv; use the public nerv:* modules"
                 ));
@@ -85,10 +93,14 @@ impl Modules for FileModules {
             return Ok(name.to_string());
         }
 
+        if let Some(name) = node_builtin(specifier) {
+            return Ok(name);
+        }
+
         if specifier.starts_with("node:") {
             return Err(format!(
-                "Node's own modules are not here, so '{specifier}' cannot be imported; \
-                 nerv has its own: nerv:fs, nerv:process, nerv:hash"
+                "Node's module '{specifier}' is not here yet; nerv has its own: nerv:fs, \
+                 nerv:process, nerv:hash"
             ));
         }
 
@@ -177,8 +189,29 @@ fn test_entry(file: &str) -> String {
     format!("import {quoted};\nimport {{ runAll }} from \"nerv:test\";\n\nawait runAll();\n")
 }
 
+/// The name of nerv's copy of a Node module, for `node:path` and plain `path` alike: as in
+/// Node, a module of Node wins over a package of the same name.
+pub(crate) fn node_builtin(specifier: &str) -> Option<String> {
+    let name = format!(
+        "node:{}",
+        specifier.strip_prefix("node:").unwrap_or(specifier)
+    );
+
+    builtin(&name).map(|(name, _)| name.to_string())
+}
+
+/// Whether `specifier` names one of nerv's public modules (`nerv:fs`, not the internal ones).
+pub(crate) fn is_public_builtin(specifier: &str) -> bool {
+    specifier.starts_with("nerv:")
+        && !specifier.starts_with(INTERNAL)
+        && builtin(specifier).is_some()
+}
+
 fn builtin(name: &str) -> Option<(&'static str, &'static str)> {
-    BUILTINS.into_iter().find(|(builtin, _)| *builtin == name)
+    BUILTINS
+        .iter()
+        .copied()
+        .find(|(builtin, _)| *builtin == name)
 }
 
 fn is_path(specifier: &str) -> bool {

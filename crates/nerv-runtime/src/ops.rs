@@ -190,6 +190,9 @@ impl SyncOps for Host {
             "process.env" => Ok(environment()),
             "process.cwd" => cwd(),
             "process.platform" => Ok(platform()),
+            "os.parallelism" => Ok(Value::Number(
+                std::thread::available_parallelism().map_or(1, usize::from) as f64,
+            )),
             "time.now" => Ok(Value::Number(self.started.elapsed().as_secs_f64() * 1000.0)),
             "time.origin" => Ok(Value::Number(self.time_origin)),
             "hash.sha256" => Ok(Value::String(sha256(&args.text_or_bytes(0)?))),

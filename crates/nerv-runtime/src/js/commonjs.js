@@ -1,5 +1,5 @@
 import { opSync } from "nerv:internal/ops"
-import { evalScript } from "nerv:internal/script"
+import { evalScript, importSync } from "nerv:internal/script"
 
 // CommonJS as Node runs it: a file is wrapped in a function of `exports`, `require`,
 // `module`, `__filename` and `__dirname`, runs once on its first require, and every later
@@ -16,13 +16,9 @@ const requireFrom = (from) => {
   const require = (specifier) => {
     const { path, kind } = opSync("module.require", from, String(specifier))
 
-    if (kind === "module") {
-      throw Object.assign(new Error(`cannot require the ES module ${path}; import it`), {
-        code: "ERR_REQUIRE_ESM",
-      })
-    }
-
     if (kind === "json") return json(path)
+
+    if (kind === "builtin" || kind === "module") return esModule(path)
 
     return load(path)
   }
@@ -31,6 +27,21 @@ const requireFrom = (from) => {
   require.cache = Object.create(null)
 
   return require
+}
+
+// An ES module required gives its namespace, as in Node; Node's own modules give what
+// require gives in Node, their default export.
+const esModule = (name) => {
+  const cached = cache.get(name)
+
+  if (cached) return cached.exports
+
+  const namespace = importSync(name)
+  const exports = name.startsWith("node:") ? namespace.default : namespace
+
+  cache.set(name, { id: name, filename: name, exports, loaded: true })
+
+  return exports
 }
 
 const json = (path) => {
