@@ -18,21 +18,26 @@ export const cwd = () => opSync("process.cwd")
 // dropped, and no catch sees it. Under nerv test it throws instead, failing that test.
 export const exit = (code = 0) => stop(opSync("process.exit", code))
 
-const decoder = new TextDecoder()
-
-// Text as it is, without the newline console.log adds; bytes are taken as UTF-8.
-const writer = (stream, terminal) => ({
+// Text as it is, without the newline console.log adds; bytes go out as they are, so a
+// binary protocol can be spoken over the pipe.
+const writer = (stream, fd, terminal) => ({
   write: (data) => {
-    write(stream, typeof data === "string" ? data : decoder.decode(data))
+    if (typeof data === "string") {
+      write(stream, data)
+
+      return
+    }
+
+    opSync("process.write", fd, data instanceof Uint8Array ? data : new Uint8Array(data))
   },
   isTerminal: terminal,
 })
 
 const [, outIsTerminal, errIsTerminal] = opSync("process.terminals")
 
-export const stdout = writer("out", outIsTerminal)
+export const stdout = writer("out", 1, outIsTerminal)
 
-export const stderr = writer("err", errIsTerminal)
+export const stderr = writer("err", 2, errIsTerminal)
 
 const CHUNK = 64 * 1024
 

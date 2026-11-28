@@ -978,6 +978,36 @@ fn standard_input_is_read_in_pieces() {
 }
 
 #[test]
+fn bytes_written_to_stdout_and_stderr_stay_as_they_are() {
+    let output = run("stdout-bytes.js");
+
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert_eq!(output.stdout, b"\x01\xff\x00\ntext\n\xc8\xc9");
+    assert_eq!(output.stderr, b"\xfe\n");
+}
+
+#[test]
+fn standard_input_flows_as_node_s_events() {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_nerv"))
+        .args(["run", script("stdin-events.js").to_str().unwrap()])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("nerv starts");
+
+    let mut stdin = child.stdin.take().expect("stdin is piped");
+
+    let writer = std::thread::spawn(move || stdin.write_all(&vec![7u8; 300_000]));
+    let output = child.wait_with_output().expect("nerv ends");
+
+    writer.join().unwrap().expect("the input is written");
+
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert_eq!(text(&output.stdout), "300000 true\n");
+}
+
+#[test]
 fn a_body_over_the_limit_is_refused_even_when_its_size_is_not_said() {
     let mut child = Command::new(env!("CARGO_BIN_EXE_nerv"))
         .args(["run", script("http-limit.js").to_str().unwrap()])

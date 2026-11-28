@@ -1,4 +1,6 @@
 import { args, cwd, env, execPath, exit, scriptPath, stderr, stdin, stdout } from "nerv:process"
+import { EventEmitter } from "node:events"
+import { onUncaught } from "nerv:internal/control"
 import { opSync } from "nerv:internal/ops"
 
 // The global `process` of Node, for packages that read it (`process.env.NODE_ENV` above
@@ -33,7 +35,7 @@ const nodeStream = (stream, fd) => ({
   write(chunk, encoding = undefined, callback = undefined) {
     const done = typeof encoding === "function" ? encoding : callback
 
-    stream.write(typeof chunk === "string" ? chunk : new TextDecoder().decode(chunk))
+    stream.write(chunk)
 
     if (done) queueMicrotask(() => done(null))
 
@@ -49,6 +51,117 @@ const nodeStream = (stream, fd) => ({
     return this
   },
 })
+
+// Node's stdin in its event style: `on("data")` starts the reading, `pause` holds the
+// pieces back until `resume`. The pieces are Buffers, or text after `setEncoding`.
+const input = new EventEmitter()
+
+let flowing = false
+let reading = false
+let waiting = null
+let decoder = null
+
+const pump = async () => {
+  reading = true
+
+  try {
+    for await (const piece of stdin) {
+      while (!flowing) await new Promise((resolve) => (waiting = resolve))
+
+      input.emit("data", decoder ? decoder.decode(piece, { stream: true }) : Buffer.from(piece.buffer, piece.byteOffset, piece.byteLength))
+    }
+
+    input.emit("end")
+    input.emit("close")
+  } catch (error) {
+    input.emit("error", error)
+  }
+}
+
+const nodeStdin = {
+  fd: 0,
+  isTTY: stdin.isTerminal,
+  on(name, listener) {
+    input.on(name, listener)
+
+    if (name === "data") this.resume()
+
+    return this
+  },
+  once(name, listener) {
+    input.once(name, listener)
+
+    if (name === "data") this.resume()
+
+    return this
+  },
+  off(name, listener) {
+    input.off(name, listener)
+
+    return this
+  },
+  removeListener(name, listener) {
+    return this.off(name, listener)
+  },
+  resume() {
+    flowing = true
+    waiting?.()
+    waiting = null
+
+    if (!reading) void pump()
+
+    return this
+  },
+  pause() {
+    flowing = false
+
+    return this
+  },
+  setEncoding(encoding = "utf8") {
+    decoder = new TextDecoder(encoding)
+
+    return this
+  },
+  [Symbol.asyncIterator]: () => stdin[Symbol.asyncIterator](),
+}
+
+// The errors that would end the program go to these events while a listener is there; a
+// rejection nobody listens for becomes an uncaught exception, as in Node.
+const events = new EventEmitter()
+
+const UNCAUGHT = "uncaughtException"
+const UNHANDLED = "unhandledRejection"
+
+let watching = false
+
+const fatal = (error) => {
+  console.error(error)
+  exit(1)
+}
+
+const dispatch = (error, origin) => {
+  if (origin === "rejection" && events.listenerCount(UNHANDLED) > 0) {
+    // Node gives the promise too; the engine does not say which one it was.
+    events.emit(UNHANDLED, error, undefined)
+
+    return
+  }
+
+  if (events.listenerCount(UNCAUGHT) === 0) {
+    fatal(error)
+
+    return
+  }
+
+  events.emit(UNCAUGHT, error, origin === "rejection" ? UNHANDLED : UNCAUGHT)
+}
+
+const listen = (name) => {
+  if (watching || (name !== UNCAUGHT && name !== UNHANDLED)) return
+
+  watching = true
+  onUncaught(dispatch)
+}
 
 export const process = {
   env: { ...env },
@@ -68,16 +181,34 @@ export const process = {
   nextTick: (callback, ...rest) => queueMicrotask(() => callback(...rest)),
   kill: (pid, signal = "SIGTERM") => opSync("process.signal", pid, typeof signal === "number" ? signal : SIGNALS[signal] ?? 15),
   hrtime,
-  // Read with `for await`; Node's event style (`on("data")`) is not here.
-  stdin: {
-    fd: 0,
-    isTTY: stdin.isTerminal,
-    [Symbol.asyncIterator]: () => stdin[Symbol.asyncIterator](),
-    setEncoding() {
-      return this
-    },
-  },
+  stdin: nodeStdin,
   stdout: nodeStream(stdout, 1),
   stderr: nodeStream(stderr, 2),
+  // Other events (signals, `exit`) are kept but never raised: nerv does not send them yet.
+  on(name, listener) {
+    listen(name)
+    events.on(name, listener)
+
+    return this
+  },
+  once(name, listener) {
+    listen(name)
+    events.once(name, listener)
+
+    return this
+  },
+  off(name, listener) {
+    events.off(name, listener)
+
+    return this
+  },
+  removeListener(name, listener) {
+    return this.off(name, listener)
+  },
+  addListener(name, listener) {
+    return this.on(name, listener)
+  },
+  emit: (name, ...rest) => events.emit(name, ...rest),
+  listenerCount: (name) => events.listenerCount(name),
   [Symbol.toStringTag]: "process",
 }

@@ -347,6 +347,7 @@ impl SyncOps for Host {
             "process.scriptPath" => Ok(path_value(&self.script_path)),
             "process.env" => Ok(environment()),
             "process.cwd" => cwd(),
+            "process.write" => write_raw(args.count(0)?, &args.body(1)?.unwrap_or_default()),
             "process.platform" => Ok(platform()),
             "process.terminals" => Ok(terminals()),
             "process.signal" => signal_process(args.id(0)?, args.count(1)?),
@@ -853,6 +854,39 @@ async fn write(resources: Arc<Resources>, id: u64, bytes: Vec<u8>) -> Result<Val
     resources.write(id, bytes).await?;
 
     Ok(Value::Undefined)
+}
+
+/// Bytes as they are to stdout (1) or stderr (2), flushed at once: a program that speaks
+/// a binary protocol over its pipes needs every frame out whole. A closed pipe is not the
+/// script's error, as with console output.
+fn write_raw(fd: usize, bytes: &[u8]) -> Result<Value, OpError> {
+    use std::io::Write;
+
+    let written = match fd {
+        1 => {
+            let mut out = std::io::stdout().lock();
+
+            out.write_all(bytes).and_then(|()| out.flush())
+        }
+        2 => {
+            let mut err = std::io::stderr().lock();
+
+            err.write_all(bytes).and_then(|()| err.flush())
+        }
+        _ => {
+            return Err(OpError::new(
+                "EBADF",
+                format!("EBADF: nerv writes to 1 and 2, not {fd}"),
+            ));
+        }
+    };
+
+    match written {
+        Err(error) if error.kind() != std::io::ErrorKind::BrokenPipe => {
+            Err(OpError::new("EIO", format!("EIO: {error}")))
+        }
+        _ => Ok(Value::Undefined),
+    }
 }
 
 /// Closing twice is fine: it answers whether this call closed it.
