@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 fn script(name: &str) -> PathBuf {
@@ -16,6 +16,24 @@ fn nerv(args: &[&str]) -> Output {
 
 fn run(name: &str) -> Output {
     nerv(&["run", script(name).to_str().unwrap()])
+}
+
+/// Runs a script with an empty directory as its working directory, so it can use relative
+/// paths and leave nothing behind.
+fn run_in_temp_dir(name: &str) -> Output {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}-{}", std::process::id()));
+
+    std::fs::create_dir_all(&dir).expect("the temp directory is made");
+
+    let output = Command::new(env!("CARGO_BIN_EXE_nerv"))
+        .args(["run", script(name).to_str().unwrap()])
+        .current_dir(&dir)
+        .output()
+        .expect("nerv starts");
+
+    std::fs::remove_dir_all(&dir).expect("the temp directory is removed");
+
+    output
 }
 
 fn text(bytes: &[u8]) -> String {
@@ -244,5 +262,24 @@ fn a_waiting_read_does_not_block_timers() {
     assert_eq!(
         text(&output.stdout),
         "timer ran while the read waited\nread: late data\n"
+    );
+}
+
+#[test]
+fn files_are_written_appended_and_read_as_text_and_bytes() {
+    let output = run_in_temp_dir("fs-files.js");
+
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert_eq!(
+        text(&output.stdout),
+        "\"héllo, мир\\n\"\n\
+         replaced\n\
+         \"one\\ntwo\\n\"\n\
+         true 256 true\n\
+         0\n\
+         [114,101,112]\n\
+         path coerced\n\
+         ENOENT: cannot read missing.txt: No such file or directory (os error 2)\n\
+         ENOENT\nEISDIR\nENOENT\nENOENT\nENOTDIR\nEISDIR\nEILSEQ\nEINVAL\nEINVAL\nEINVAL\n"
     );
 }
