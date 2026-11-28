@@ -2,18 +2,16 @@
 //! it, the loop hands the result back once it is there.
 
 use std::cell::RefCell;
-use std::fs::{FileTimes, Metadata};
 use std::future::Future;
 use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Instant, SystemTime};
 
 use nerv_engine::{OpError, SyncOps, Value};
 use sha2::{Digest, Sha256};
-use tokio::io::AsyncWriteExt;
 
 use crate::RunError;
 use crate::resources::{Resource, Resources};
@@ -30,22 +28,11 @@ pub fn start(
     let mut args = Args::new(name, args);
     let resources = resources.clone();
 
+    if let Some(call) = crate::files::call(name, &mut args) {
+        return Ok(Box::pin(blocking(name.to_string(), call?)));
+    }
+
     let future: OpFuture = match name {
-        "fs.readText" => Box::pin(read_text(args.string(0)?)),
-        "fs.readBytes" => Box::pin(read_bytes(args.string(0)?)),
-        "fs.writeText" => Box::pin(write_text(args.string(0)?, args.string(1)?)),
-        "fs.writeBytes" => Box::pin(write_bytes(args.string(0)?, args.bytes(1)?)),
-        "fs.appendText" => Box::pin(append_text(args.string(0)?, args.string(1)?)),
-        "fs.stat" => Box::pin(stat(args.string(0)?, true)),
-        "fs.lstat" => Box::pin(stat(args.string(0)?, false)),
-        "fs.readDir" => Box::pin(read_dir(args.string(0)?)),
-        "fs.mkdir" => Box::pin(make_dir(args.string(0)?, args.flag(1)?)),
-        "fs.remove" => Box::pin(remove(args.string(0)?, args.flag(1)?)),
-        "fs.rename" => Box::pin(rename(args.string(0)?, args.string(1)?)),
-        "fs.copyFile" => Box::pin(copy_file(args.string(0)?, args.string(1)?)),
-        "fs.exists" => Box::pin(exists(args.string(0)?)),
-        "fs.setTimes" => Box::pin(set_times(args.string(0)?, args.number(1)?, args.number(2)?)),
-        "fs.realPath" => Box::pin(real_path(args.string(0)?)),
         "fs.open" => Box::pin(open(resources, args.string(0)?, open_options(&mut args)?)),
         "res.read" => Box::pin(read(resources, args.id(0)?, args.size(1)?)),
         "res.readAll" => Box::pin(read_all(resources, args.id(0)?)),
@@ -63,6 +50,13 @@ pub fn start(
     };
 
     Ok(future)
+}
+
+/// Runs a file call on a blocking thread.
+async fn blocking(name: String, call: crate::files::FileCall) -> Result<Value, OpError> {
+    tokio::task::spawn_blocking(call)
+        .await
+        .map_err(|error| OpError::new("EIO", format!("EIO: op {name} failed: {error}")))?
 }
 
 /// What the runtime answers on the spot (`opSync` in JS), and what it knows about the
@@ -183,6 +177,11 @@ impl SyncOps for Host {
     fn call_sync(&self, name: &str, args: Vec<Value>) -> Result<Value, OpError> {
         let mut args = Args::new(name, args);
 
+        // node:fs asks for the file calls at once, for its `*Sync` functions.
+        if let Some(call) = crate::files::call(name, &mut args) {
+            return call?();
+        }
+
         match name {
             "process.args" => Ok(strings(&self.args)),
             "process.execPath" => Ok(path_value(&self.exec_path)),
@@ -294,7 +293,7 @@ fn no_such_op(name: &str) -> OpError {
 }
 
 /// The arguments of one op call, taken out one by one with their types checked.
-struct Args<'a> {
+pub(crate) struct Args<'a> {
     op: &'a str,
     values: Vec<Value>,
 }
@@ -311,14 +310,14 @@ impl<'a> Args<'a> {
         }
     }
 
-    fn string(&mut self, index: usize) -> Result<String, OpError> {
+    pub(crate) fn string(&mut self, index: usize) -> Result<String, OpError> {
         match self.take(index) {
             Value::String(text) => Ok(text),
             _ => Err(self.wrong(index, "a string")),
         }
     }
 
-    fn bytes(&mut self, index: usize) -> Result<Vec<u8>, OpError> {
+    pub(crate) fn bytes(&mut self, index: usize) -> Result<Vec<u8>, OpError> {
         match self.take(index) {
             Value::Bytes(bytes) => Ok(bytes),
             _ => Err(self.wrong(index, "a Uint8Array")),
@@ -355,7 +354,7 @@ impl<'a> Args<'a> {
     }
 
     /// Text (taken as its UTF-8 bytes) or bytes.
-    fn text_or_bytes(&mut self, index: usize) -> Result<Vec<u8>, OpError> {
+    pub(crate) fn text_or_bytes(&mut self, index: usize) -> Result<Vec<u8>, OpError> {
         match self.take(index) {
             Value::String(text) => Ok(text.into_bytes()),
             Value::Bytes(bytes) => Ok(bytes),
@@ -363,14 +362,14 @@ impl<'a> Args<'a> {
         }
     }
 
-    fn flag(&mut self, index: usize) -> Result<bool, OpError> {
+    pub(crate) fn flag(&mut self, index: usize) -> Result<bool, OpError> {
         match self.take(index) {
             Value::Bool(flag) => Ok(flag),
             _ => Err(self.wrong(index, "a boolean")),
         }
     }
 
-    fn number(&mut self, index: usize) -> Result<f64, OpError> {
+    pub(crate) fn number(&mut self, index: usize) -> Result<f64, OpError> {
         match self.take(index) {
             Value::Number(number) if number.is_finite() => Ok(number),
             _ => Err(self.wrong(index, "a finite number")),
@@ -414,22 +413,6 @@ impl<'a> Args<'a> {
             format!("{}: argument {} must be {expected}", self.op, index + 1),
         )
     }
-}
-
-async fn read_text(path: String) -> Result<Value, OpError> {
-    let text = tokio::fs::read_to_string(&path)
-        .await
-        .map_err(|error| io_error(error, "read", &path))?;
-
-    Ok(Value::String(text))
-}
-
-async fn read_bytes(path: String) -> Result<Value, OpError> {
-    let bytes = tokio::fs::read(&path)
-        .await
-        .map_err(|error| io_error(error, "read", &path))?;
-
-    Ok(Value::Bytes(bytes))
 }
 
 /// The SHA-256 of a file as lowercase hex. The bytes are read and hashed on a blocking
@@ -495,86 +478,7 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-async fn write_text(path: String, text: String) -> Result<Value, OpError> {
-    write_bytes(path, text.into_bytes()).await
-}
-
-async fn write_bytes(path: String, bytes: Vec<u8>) -> Result<Value, OpError> {
-    tokio::fs::write(&path, bytes)
-        .await
-        .map_err(|error| io_error(error, "write", &path))?;
-
-    Ok(Value::Undefined)
-}
-
-async fn append_text(path: String, text: String) -> Result<Value, OpError> {
-    let appended = async {
-        let mut file = tokio::fs::OpenOptions::new()
-            .append(true)
-            .create(true)
-            .open(&path)
-            .await?;
-
-        file.write_all(text.as_bytes()).await?;
-        file.flush().await
-    };
-
-    appended
-        .await
-        .map_err(|error| io_error(error, "append to", &path))?;
-
-    Ok(Value::Undefined)
-}
-
-async fn stat(path: String, follow: bool) -> Result<Value, OpError> {
-    let metadata = if follow {
-        tokio::fs::metadata(&path).await
-    } else {
-        tokio::fs::symlink_metadata(&path).await
-    }
-    .map_err(|error| io_error(error, "stat", &path))?;
-
-    stat_value(&metadata).map_err(|error| io_error(error, "stat", &path))
-}
-
-fn stat_value(metadata: &Metadata) -> Result<Value, std::io::Error> {
-    let kind = metadata.file_type();
-    // Not every file system records when a file was made.
-    let birthtime = metadata
-        .created()
-        .map_or(Value::Null, |time| Value::Number(millis(time)));
-
-    Ok(Value::Object(vec![
-        ("size".into(), Value::Number(metadata.len() as f64)),
-        ("isFile".into(), Value::Bool(kind.is_file())),
-        ("isDirectory".into(), Value::Bool(kind.is_dir())),
-        ("isSymlink".into(), Value::Bool(kind.is_symlink())),
-        (
-            "mtimeMs".into(),
-            Value::Number(millis(metadata.modified()?)),
-        ),
-        (
-            "atimeMs".into(),
-            Value::Number(millis(metadata.accessed()?)),
-        ),
-        ("birthtimeMs".into(), birthtime),
-        ("mode".into(), Value::Number(mode(metadata))),
-    ]))
-}
-
-#[cfg(unix)]
-fn mode(metadata: &Metadata) -> f64 {
-    use std::os::unix::fs::MetadataExt;
-
-    f64::from(metadata.mode())
-}
-
-#[cfg(not(unix))]
-fn mode(_metadata: &Metadata) -> f64 {
-    0.0
-}
-
-fn millis(time: SystemTime) -> f64 {
+pub(crate) fn millis(time: SystemTime) -> f64 {
     let (span, sign) = match time.duration_since(SystemTime::UNIX_EPOCH) {
         Ok(after) => (after, 1.0),
         Err(before) => (before.duration(), -1.0),
@@ -582,128 +486,6 @@ fn millis(time: SystemTime) -> f64 {
 
     // Seconds and nanoseconds apart, so the fraction of a millisecond is not lost.
     sign * (span.as_secs() as f64 * 1000.0 + f64::from(span.subsec_nanos()) / 1_000_000.0)
-}
-
-async fn read_dir(path: String) -> Result<Value, OpError> {
-    let failed = |error| io_error(error, "read directory", &path);
-    let mut dir = tokio::fs::read_dir(&path).await.map_err(failed)?;
-    let mut entries = Vec::new();
-
-    while let Some(entry) = dir.next_entry().await.map_err(failed)? {
-        // The type of the link itself, not of what it points at.
-        let kind = entry.file_type().await.map_err(failed)?;
-        let name = entry.file_name().to_string_lossy().into_owned();
-
-        entries.push((name, kind));
-    }
-
-    entries.sort_by(|(left, _), (right, _)| left.cmp(right));
-
-    let items = entries
-        .into_iter()
-        .map(|(name, kind)| {
-            Value::Object(vec![
-                ("name".into(), Value::String(name)),
-                ("isFile".into(), Value::Bool(kind.is_file())),
-                ("isDirectory".into(), Value::Bool(kind.is_dir())),
-                ("isSymlink".into(), Value::Bool(kind.is_symlink())),
-            ])
-        })
-        .collect();
-
-    Ok(Value::Array(items))
-}
-
-async fn make_dir(path: String, recursive: bool) -> Result<Value, OpError> {
-    let made = if recursive {
-        tokio::fs::create_dir_all(&path).await
-    } else {
-        tokio::fs::create_dir(&path).await
-    };
-
-    made.map_err(|error| io_error(error, "create directory", &path))?;
-
-    Ok(Value::Undefined)
-}
-
-async fn remove(path: String, recursive: bool) -> Result<Value, OpError> {
-    let failed = |error| io_error(error, "remove", &path);
-    // The link itself is removed, never what it points at.
-    let kind = tokio::fs::symlink_metadata(&path)
-        .await
-        .map_err(failed)?
-        .file_type();
-
-    let removed = match (kind.is_dir(), recursive) {
-        (true, true) => tokio::fs::remove_dir_all(&path).await,
-        (true, false) => tokio::fs::remove_dir(&path).await,
-        (false, _) => tokio::fs::remove_file(&path).await,
-    };
-
-    removed.map_err(failed)?;
-
-    Ok(Value::Undefined)
-}
-
-async fn rename(from: String, to: String) -> Result<Value, OpError> {
-    tokio::fs::rename(&from, &to)
-        .await
-        .map_err(|error| io_error(error, "rename", &format!("{from} to {to}")))?;
-
-    Ok(Value::Undefined)
-}
-
-async fn copy_file(from: String, to: String) -> Result<Value, OpError> {
-    tokio::fs::copy(&from, &to)
-        .await
-        .map_err(|error| io_error(error, "copy", &format!("{from} to {to}")))?;
-
-    Ok(Value::Undefined)
-}
-
-async fn exists(path: String) -> Result<Value, OpError> {
-    // An answer that cannot be found out (no permission to look) counts as "not there".
-    let found = tokio::fs::try_exists(&path).await.unwrap_or(false);
-
-    Ok(Value::Bool(found))
-}
-
-async fn set_times(path: String, atime_ms: f64, mtime_ms: f64) -> Result<Value, OpError> {
-    let target = path.clone();
-    let times = FileTimes::new()
-        .set_accessed(system_time(atime_ms))
-        .set_modified(system_time(mtime_ms));
-
-    // Tokio has no call for this, so it takes a blocking thread.
-    let set = tokio::task::spawn_blocking(move || std::fs::File::open(target)?.set_times(times))
-        .await
-        .map_err(|error| {
-            OpError::new("EIO", format!("EIO: cannot set times of {path}: {error}"))
-        })?;
-
-    set.map_err(|error| io_error(error, "set times of", &path))?;
-
-    Ok(Value::Undefined)
-}
-
-fn system_time(ms: f64) -> SystemTime {
-    let seconds = (ms / 1000.0).floor();
-    let rest = Duration::from_nanos(((ms - seconds * 1000.0) * 1_000_000.0).round() as u64);
-    let whole = Duration::from_secs(seconds.abs() as u64);
-
-    if seconds < 0.0 {
-        return SystemTime::UNIX_EPOCH - whole + rest;
-    }
-
-    SystemTime::UNIX_EPOCH + whole + rest
-}
-
-async fn real_path(path: String) -> Result<Value, OpError> {
-    let real = tokio::fs::canonicalize(&path)
-        .await
-        .map_err(|error| io_error(error, "resolve", &path))?;
-
-    Ok(Value::String(real.to_string_lossy().into_owned()))
 }
 
 struct OpenOptions {
@@ -958,7 +740,7 @@ mod tests {
     #[test]
     fn times_survive_the_trip_through_milliseconds() {
         for ms in [0.0, 1_600_000_000_000.5, 1_234.25, -1_500.0, -0.5] {
-            assert_eq!(millis(system_time(ms)), ms);
+            assert_eq!(millis(crate::files::system_time(ms)), ms);
         }
     }
 }

@@ -2,6 +2,7 @@
 
 mod commonjs;
 mod event_loop;
+mod files;
 mod modules;
 mod ops;
 mod packages;
