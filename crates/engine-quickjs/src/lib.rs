@@ -10,7 +10,7 @@ use std::rc::Rc;
 
 use nerv_engine::{Engine, Modules, Output, Scheduler, ScriptError};
 use rquickjs::promise::PromiseState;
-use rquickjs::{Context, Ctx, Error, Module, Persistent, Promise, Runtime, Value};
+use rquickjs::{Context, Ctx, Error, Persistent, Promise, Runtime, Value};
 
 use crate::rejections::SharedRejections;
 use crate::timers::SharedTimers;
@@ -89,7 +89,7 @@ impl Engine for QuickJs {
     fn run_main(&mut self, name: &str) -> Result<(), ScriptError> {
         let code = self.modules.load(name).map_err(ScriptError::new)?;
         let promise = self.turn(|ctx| {
-            let promise = Module::evaluate(ctx.clone(), name, code)?;
+            let (_, promise) = modules::declare(ctx, name, code, true)?.eval()?;
 
             Ok(Persistent::save(ctx, promise))
         })?;

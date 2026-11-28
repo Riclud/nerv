@@ -186,3 +186,10 @@ fn a_top_level_await_that_never_settles_is_reported() {
     assert_eq!(output.status.code(), Some(1));
     assert!(text(&output.stderr).contains("nothing is left to wait for"));
 }
+
+#[test]
+fn modules_know_their_url_and_whether_they_are_main() {
+    let output = run("meta.js");
+
+    assert_eq!(text(&output.stdout), "true true true\n");
+}

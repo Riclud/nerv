@@ -49,6 +49,44 @@ impl Loader for HostLoader {
             .load(name)
             .map_err(|message| Error::new_loading_message(name, message))?;
 
-        Module::declare(ctx.clone(), name, code)
+        declare(ctx, name, code, false)
     }
+}
+
+/// Declares a module with its `import.meta`: `url` (a file:// URL for files) and `main`,
+/// true only for the module nerv was asked to run.
+pub fn declare<'js>(
+    ctx: &Ctx<'js>,
+    name: &str,
+    code: String,
+    main: bool,
+) -> Result<Module<'js, Declared>> {
+    let module = Module::declare(ctx.clone(), name, code)?;
+    let meta = module.meta()?;
+
+    meta.set("url", url_of(name))?;
+    meta.set("main", main)?;
+
+    Ok(module)
+}
+
+fn url_of(name: &str) -> String {
+    if !name.starts_with('/') {
+        return name.to_string();
+    }
+
+    let mut url = String::from("file://");
+
+    for byte in name.bytes() {
+        let plain = byte.is_ascii_alphanumeric() || b"/-._~".contains(&byte);
+
+        if plain {
+            url.push(byte as char);
+            continue;
+        }
+
+        url.push_str(&format!("%{byte:02X}"));
+    }
+
+    url
 }
