@@ -19,11 +19,11 @@ each, alternating; the median wall time and the largest RSS of the three.
 | | wall time (median) | max RSS | output |
 | --- | --- | --- | --- |
 | nerv | 2.06 s | 31 MiB | identical (`cmp`) |
-| bun 1.x | 4.58 s | 101 MiB | identical (`cmp`) |
+| bun 1.3.11 | 4.58 s | 101 MiB | identical (`cmp`) |
 
-nerv is about 2.2 times faster and uses a third of the memory. The hashing never leaves
-Rust (no bytes into JS), while Bun feeds each 64 KiB chunk of the stream through JS to its
-hasher. The same walk over the whole `photo` folder (3.8 GB, 11488 files) did not fit the
+nerv is about 2.2 times faster and uses a third of the memory. Its hashing never leaves
+Rust (no bytes into JS), while the Bun version passes every chunk of every file through JS
+to the hasher; where Bun's time actually goes was not profiled. The same walk over the whole `photo` folder (3.8 GB, 11488 files) did not fit the
 page cache here, so it read from the disk: one run each took 57 s on nerv and 169 s on Bun,
 which says more about the disk than about either runtime, so it is not in the table.
 

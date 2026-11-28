@@ -15,6 +15,6 @@ Noisy desktop, compare medians.
 | `node hello.js` (26.5.0) | 35.83 | 32.01 |
 | `qjs hello.js` (QuickJS-ng 0.15.0) | 1.48 | 1.45 |
 
-nerv starts about 0.5 ms behind plain `qjs`, the price of the prelude, `console` and
-`TextEncoder` set-up, and (for `.ts`) another 0.1 ms for oxc. hyperfine is not used: it times
+nerv starts about 0.5 ms behind plain `qjs`; for `.ts` oxc adds another 0.1 ms. Where the
+0.5 ms goes (the prelude, `console`, `TextEncoder`, the process itself) was not profiled. hyperfine is not used: it times
 one command at a time, so a slow moment of the machine would hit one runtime only.
