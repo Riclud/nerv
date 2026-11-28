@@ -52,6 +52,9 @@ is checked against Node 26: the test prints the same thing on both.
 - `crypto`: `createHash` and `createHmac` (sha1, sha256, sha384, sha512; no md5),
   `hash`, `randomBytes`, `randomInt`, `randomUUID`, `timingSafeEqual`.
 - `url`: `URL`, `URLSearchParams`, `fileURLToPath`, `pathToFileURL`.
+- `assert` (and `assert/strict`): the checks, with Node's messages and `ERR_ASSERTION`.
+- `module`: `createRequire`, `builtinModules`, `isBuiltin`.
+- `tty.isatty`, `process` (the global itself), `v8.startupSnapshot`.
 
 The others (`http`, `stream`, `child_process`, ...) are not here yet: an import of one
 fails, and `require` of one fails with `MODULE_NOT_FOUND`, which code that only tries them
@@ -61,9 +64,9 @@ A global `process` is there for packages that read it: `env`, `argv`, `platform`
 `pid`, `cwd()`, `exit()`, `nextTick()`, `hrtime()`, and `stdout`/`stderr` with `write` and
 `isTTY`; scripts should import `nerv:process`.
 
-What was tried: `css-select`, `node-html-parser`, `source-map`, `drizzle-orm`, `react`
-and the TypeScript compiler work. `react-dom/server` stops at `stream`, `async_hooks` and
-md5.
+What was tried: `css-select`, `node-html-parser`, `source-map`, `drizzle-orm`, `react`,
+`fflate`, `semver`, `three`, `uuid`, `mime-types`, `ms`, `debug`, `sanitize-filename` and
+the TypeScript compiler work. `prettier` and `react-dom/server` stop at `stream`.
 
 A CommonJS file of 64 KiB or more is compiled once and its bytecode kept in
 `$XDG_CACHE_HOME/nerv/bytecode` (`~/.cache` by default), named by the hash of the file's
