@@ -9,5 +9,6 @@ name = "nerv"
 path = "src/main.rs"
 
 [dependencies]
+nerv-engine.workspace = true
 nerv-runtime.workspace = true
 engine-quickjs.workspace = true
