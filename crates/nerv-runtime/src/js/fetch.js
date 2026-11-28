@@ -1,4 +1,5 @@
 import { raceAbort } from "nerv:internal/abortable"
+import { decodeForm, encodeMultipart } from "nerv:internal/formdata"
 import { cancellableOp, op } from "nerv:internal/ops"
 import { isDisturbed, readAllBytes, ReadableStream } from "nerv:internal/streams"
 
@@ -174,7 +175,7 @@ class NetworkBody {
   }
 }
 
-const BODY_TYPES = "a string, a Uint8Array, an ArrayBuffer, a Blob, a ReadableStream or null"
+const BODY_TYPES = "a string, a Uint8Array, an ArrayBuffer, a Blob, a FormData, URLSearchParams, a ReadableStream or null"
 
 const isBody = (body) => {
   return body === null || typeof body === "string" || body instanceof Uint8Array || body instanceof ReadableStream
@@ -182,6 +183,20 @@ const isBody = (body) => {
 
 // The bodies that are only another form of bytes become the bytes; a Blob gives its type.
 const normalBody = (body, headers) => {
+  if (body instanceof FormData) {
+    const { bytes, type } = encodeMultipart(body)
+
+    if (!headers.has("content-type")) headers.set("content-type", type)
+
+    return bytes
+  }
+
+  if (body instanceof URLSearchParams) {
+    if (!headers.has("content-type")) headers.set("content-type", "application/x-www-form-urlencoded;charset=UTF-8")
+
+    return body.toString()
+  }
+
   if (body instanceof Blob) {
     if (body.type && !headers.has("content-type")) headers.set("content-type", body.type)
 
@@ -197,6 +212,7 @@ const normalBody = (body, headers) => {
 
 let setBody
 let rawBody
+let splitBody
 
 // What Request and Response share: a body read once, as text, JSON, bytes or a stream.
 class Body {
@@ -220,6 +236,23 @@ class Body {
 
     // What the body is made of, without making a stream of it.
     rawBody = (owner) => (owner.#stream ? owner.#stream : owner.#body)
+
+    // The body for a clone: text and bytes are shared; a stream is split in two with tee,
+    // one half kept here and the other given to the clone.
+    splitBody = (owner) => {
+      if (owner.bodyUsed) throw new TypeError("a body already read cannot be cloned")
+
+      const body = owner.#body
+
+      if (body === null || typeof body === "string" || body instanceof Uint8Array) return body
+
+      const [kept, given] = owner.body.tee()
+
+      owner.#body = kept
+      owner.#stream = null
+
+      return given
+    }
   }
 
   /** The body as a stream of Uint8Arrays, or null when there is none. */
@@ -278,6 +311,13 @@ class Body {
     if (typeof body === "string") return new TextEncoder().encode(body)
 
     return this.#bytesOf(body)
+  }
+
+  /** The body as a form: multipart/form-data or URL-encoded, by its content type. */
+  async formData() {
+    const type = this.headers.get("content-type")
+
+    return decodeForm(await this.bytes(), type)
   }
 
   async arrayBuffer() {
@@ -353,6 +393,15 @@ export class Response extends Body {
   }
 
   /** A response with `value` as JSON, and the content type that says so. */
+  clone() {
+    const copy = new Response(null, { status: this.#status, statusText: this.#statusText, headers: this.#headers })
+
+    setBody(copy, splitBody(this))
+    urls.set(copy, this.url)
+
+    return copy
+  }
+
   static json(value, init = {}) {
     const headers = new Headers(init?.headers)
 
@@ -464,6 +513,14 @@ export class Request extends Body {
     this.#signal ??= new AbortController().signal
 
     return this.#signal
+  }
+
+  clone() {
+    const copy = new Request(this.#url, { method: this.#method, headers: this.headers, signal: this.#signal })
+
+    setBody(copy, splitBody(this))
+
+    return copy
   }
 
   get [Symbol.toStringTag]() {

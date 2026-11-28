@@ -53,6 +53,7 @@ const BUILTINS: &[(&str, &str)] = &[
     ("nerv:internal/url", include_str!("js/url.js")),
     ("nerv:internal/clone", include_str!("js/clone.js")),
     ("nerv:internal/blob", include_str!("js/blob.js")),
+    ("nerv:internal/formdata", include_str!("js/formdata.js")),
     ("nerv:internal/bun", include_str!("js/bun.js")),
     ("nerv:internal/intl", include_str!("js/intl.js")),
     ("nerv:internal/locale", include_str!("js/locale.js")),

@@ -1,0 +1,12 @@
+[["name","tag","tag","file","blob"],"Bea",["a","b"],true,null,"[object FormData]"]
+[true,"notes.txt","text/plain","file body ✓","blob"]
+true
+[["name","Bea"],["tag","a"],["tag","b"],["file",["notes.txt","text/plain",13]],["blob",["blob","application/octet-stream",4]]]
+[0,255,13,10]
+"file body ✓"
+["application/x-www-form-urlencoded;charset=UTF-8","a=1+2&b=%C3%A9%26","a=1+2&b=%C3%A9%26","application/x-www-form-urlencoded;charset=UTF-8"]
+["stream","stream","req"]
+"TypeError"
+[["1","3"],"two words"]
+"TypeError"
+["name","file","blob"]

@@ -45,6 +45,8 @@ lazyGlobals("nerv:internal/clone", ["structuredClone"])
 
 lazyGlobals("nerv:internal/blob", ["Blob", "File"])
 
+lazyGlobals("nerv:internal/formdata", ["FormData"])
+
 // Bun's global, for code written for Bun.
 lazyGlobals("nerv:internal/bun", ["Bun"])
 

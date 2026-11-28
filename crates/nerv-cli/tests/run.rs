@@ -941,6 +941,16 @@ fn writable_and_transform_streams_behave_as_in_node() {
 }
 
 #[test]
+fn forms_and_clones_behave_as_in_node() {
+    let output = run("formdata.js");
+    let expected =
+        std::fs::read_to_string(script("formdata.expected")).expect("the expected output");
+
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert_eq!(text(&output.stdout), expected);
+}
+
+#[test]
 fn an_unref_timer_fires_but_does_not_keep_the_program_alive() {
     let output = run_with_internals("timer-unref.js");
 
@@ -1428,7 +1438,7 @@ fn a_response_body_is_read_in_pieces_as_they_arrive() {
 "built"
 null
 ["hi!",true]
-"a body must be a string, a Uint8Array, an ArrayBuffer, a Blob, a ReadableStream or null"
+"a body must be a string, a Uint8Array, an ArrayBuffer, a Blob, a FormData, URLSearchParams, a ReadableStream or null"
 "#
     );
 }
