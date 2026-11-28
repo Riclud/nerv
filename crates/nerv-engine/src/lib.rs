@@ -79,6 +79,12 @@ pub enum Value {
     Bytes(Vec<u8>),
     Array(Vec<Value>),
     Object(Vec<(String, Value)>),
+    /// An array of objects that all have these keys, in this order: rows of a table. The
+    /// keys come once, so an engine can make them once for all the rows.
+    Records {
+        keys: Vec<String>,
+        rows: Vec<Vec<Value>>,
+    },
 }
 
 /// An op that failed; JS sees an `Error` with this `code` (like Node's `ENOENT`).

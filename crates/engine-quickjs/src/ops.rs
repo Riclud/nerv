@@ -14,7 +14,8 @@ use nerv_engine::{Completion, OpCall, OpError, Scheduler, SyncOps};
 use rquickjs::function::Rest;
 use rquickjs::module::{Declarations, Exports, ModuleDef};
 use rquickjs::{
-    Array, Ctx, Error, Exception, Function, Object, Persistent, Promise, Result, TypedArray, Value,
+    Array, Atom, Ctx, Error, Exception, Function, Object, Persistent, Promise, Result, TypedArray,
+    Value,
 };
 
 /// The built-in module that exports `op`; the runtime's own modules import it.
@@ -318,9 +319,35 @@ fn from_op_value<'js>(ctx: &Ctx<'js>, value: nerv_engine::Value) -> Result<Value
 
             object.into_value()
         }
+        Op::Records { keys, rows } => records(ctx, &keys, rows)?,
     };
 
     Ok(value)
+}
+
+/// Rows as objects, with each key made into an atom once instead of once a row.
+fn records<'js>(
+    ctx: &Ctx<'js>,
+    keys: &[String],
+    rows: Vec<Vec<nerv_engine::Value>>,
+) -> Result<Value<'js>> {
+    let atoms = keys
+        .iter()
+        .map(|key| Atom::from_str(ctx.clone(), key))
+        .collect::<Result<Vec<_>>>()?;
+    let array = Array::new(ctx.clone())?;
+
+    for (index, row) in rows.into_iter().enumerate() {
+        let object = Object::new(ctx.clone())?;
+
+        for (atom, item) in atoms.iter().zip(row) {
+            object.set(atom.clone(), from_op_value(ctx, item)?)?;
+        }
+
+        array.set(index, object)?;
+    }
+
+    Ok(array.into_value())
 }
 
 fn op_error<'js>(ctx: &Ctx<'js>, error: OpError) -> Result<Value<'js>> {

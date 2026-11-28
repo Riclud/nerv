@@ -24,15 +24,37 @@ export class SQLiteError extends Error {
   }
 }
 
-// Errors keep their SQLite code (`SQLITE_CONSTRAINT` and the like).
+// Errors keep their SQLite code (`SQLITE_CONSTRAINT` and the like). A value that cannot
+// even be passed (a function) stays the caller's TypeError.
+const failed = (error) => {
+  if (error.code === undefined) return error
+
+  return Object.assign(new SQLiteError(error.message), { code: error.code })
+}
+
+// The calls a statement makes on every use take their arguments one by one: spreading them
+// costs more than the query itself.
+const query = (database, sql, params, values, limit) => {
+  try {
+    return opSync("sqlite.query", database, sql, params, values, limit)
+  } catch (error) {
+    throw failed(error)
+  }
+}
+
+const run = (database, sql, params) => {
+  try {
+    return opSync("sqlite.run", database, sql, params)
+  } catch (error) {
+    throw failed(error)
+  }
+}
+
 const call = (name, ...args) => {
   try {
     return opSync(name, ...args)
   } catch (error) {
-    // A value that cannot even be passed (a function) is the caller's TypeError.
-    if (error.code === undefined) throw error
-
-    throw Object.assign(new SQLiteError(error.message), { code: error.code })
+    throw failed(error)
   }
 }
 
@@ -56,19 +78,19 @@ export class Statement {
   }
 
   all(...params) {
-    return call("sqlite.query", this.#database, this.#sql, paramsOf(params), false, 0)
+    return query(this.#database, this.#sql, paramsOf(params), false, 0)
   }
 
   get(...params) {
-    return call("sqlite.query", this.#database, this.#sql, paramsOf(params), false, 1)[0] ?? null
+    return query(this.#database, this.#sql, paramsOf(params), false, 1)[0] ?? null
   }
 
   values(...params) {
-    return call("sqlite.query", this.#database, this.#sql, paramsOf(params), true, 0)
+    return query(this.#database, this.#sql, paramsOf(params), true, 0)
   }
 
   run(...params) {
-    return call("sqlite.run", this.#database, this.#sql, paramsOf(params))
+    return run(this.#database, this.#sql, paramsOf(params))
   }
 
   *iterate(...params) {
@@ -133,7 +155,7 @@ export class Database {
       return { changes: 0, lastInsertRowid: 0 }
     }
 
-    return call("sqlite.run", this.#id, String(sql), paramsOf(params))
+    return run(this.#id, String(sql), paramsOf(params))
   }
 
   exec(sql, ...params) {

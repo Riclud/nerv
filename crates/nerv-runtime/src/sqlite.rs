@@ -314,18 +314,16 @@ impl Databases {
         let shaped = rows
             .rows
             .into_iter()
-            .map(|row| {
-                let values = row.into_iter().map(from_sql);
+            .map(|row| row.into_iter().map(from_sql).collect::<Vec<_>>());
 
-                if as_values {
-                    return JsValue::Array(values.collect());
-                }
+        if as_values {
+            return Ok(JsValue::Array(shaped.map(JsValue::Array).collect()));
+        }
 
-                JsValue::Object(rows.columns.iter().cloned().zip(values).collect())
-            })
-            .collect();
-
-        Ok(JsValue::Array(shaped))
+        Ok(JsValue::Records {
+            keys: rows.columns,
+            rows: shaped.collect(),
+        })
     }
 }
 
