@@ -10,7 +10,7 @@ How it grows: [docs/plan.md](docs/plan.md).
 
 ```
 cargo build --release
-target/release/nerv run script.ts
+target/release/nerv run script.ts [args...]
 ```
 
 A script is an ES module, JavaScript or TypeScript. Relative imports work, top-level `await`
@@ -35,6 +35,17 @@ console.log(await readDir("out/logs")) // [{ name, isFile, isDirectory, isSymlin
 
 `readText`, `readBytes`, `writeText`, `writeBytes`, `appendText`, `stat`, `lstat`,
 `readDir`, `mkdir`, `remove`, `rename`, `copyFile`, `exists`, `setTimes`, `realPath`.
+
+### `nerv:process`
+
+```ts
+import { args, cwd, env, execPath, exit, scriptPath } from "nerv:process"
+```
+
+`args` are the arguments after the script (`nerv run x.ts a b` gives `["a", "b"]`),
+`execPath` is the nerv binary and `scriptPath` the main file, both absolute. `env` is a
+snapshot of the environment taken on import. `exit(code = 0)` flushes what was printed and
+ends the process at once: pending timers, ops and the rest of the script are dropped.
 
 ### `fetch`
 

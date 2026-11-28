@@ -3,13 +3,16 @@
 
 use std::fs::{FileTimes, Metadata};
 use std::future::Future;
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Write};
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::OnceLock;
 use std::time::{Duration, SystemTime};
 
 use nerv_engine::{OpError, SyncOps, Value};
 use tokio::io::AsyncWriteExt;
+
+use crate::RunError;
 
 pub type OpFuture = Pin<Box<dyn Future<Output = Result<Value, OpError>> + Send>>;
 
@@ -46,20 +49,98 @@ pub fn start(name: &str, args: Vec<Value>) -> Result<OpFuture, OpError> {
     Ok(future)
 }
 
-/// What the runtime answers on the spot: the sync ops (`opSync` in JS).
-#[derive(Default)]
-pub struct Host;
+/// What the runtime answers on the spot (`opSync` in JS), and what it knows about the
+/// running program.
+pub struct Host {
+    args: Vec<String>,
+    exec_path: PathBuf,
+    script_path: PathBuf,
+}
 
 impl Host {
-    pub fn new() -> Self {
-        Self
+    /// `script` is the main module; `args` are the command line arguments after it.
+    pub fn new(script: &Path, args: Vec<String>) -> Result<Self, RunError> {
+        // The absolute path names the module, so stack traces point at the real file.
+        let script_path = std::fs::canonicalize(script).map_err(|error| RunError::Missing {
+            path: script.display().to_string(),
+            error,
+        })?;
+
+        // A binary that cannot find itself still runs; `execPath` is just what it was called.
+        let exec_path = std::env::current_exe()
+            .and_then(std::fs::canonicalize)
+            .unwrap_or_else(|_| PathBuf::from(std::env::args().next().unwrap_or_default()));
+
+        Ok(Self {
+            args,
+            exec_path,
+            script_path,
+        })
+    }
+
+    pub fn script_path(&self) -> &Path {
+        &self.script_path
     }
 }
 
 impl SyncOps for Host {
-    fn call_sync(&self, name: &str, _args: Vec<Value>) -> Result<Value, OpError> {
-        Err(no_such_op(name))
+    fn call_sync(&self, name: &str, args: Vec<Value>) -> Result<Value, OpError> {
+        let mut args = Args::new(name, args);
+
+        match name {
+            "process.args" => Ok(strings(&self.args)),
+            "process.execPath" => Ok(path_value(&self.exec_path)),
+            "process.scriptPath" => Ok(path_value(&self.script_path)),
+            "process.env" => Ok(environment()),
+            "process.cwd" => cwd(),
+            "process.exit" => exit(args.exit_code(0)?),
+            _ => Err(no_such_op(name)),
+        }
     }
+}
+
+fn strings(items: &[String]) -> Value {
+    Value::Array(items.iter().cloned().map(Value::String).collect())
+}
+
+fn path_value(path: &Path) -> Value {
+    Value::String(path.to_string_lossy().into_owned())
+}
+
+fn environment() -> Value {
+    let mut vars: Vec<(String, String)> = std::env::vars_os()
+        .map(|(key, value)| {
+            (
+                key.to_string_lossy().into_owned(),
+                value.to_string_lossy().into_owned(),
+            )
+        })
+        .collect();
+
+    vars.sort();
+
+    Value::Object(
+        vars.into_iter()
+            .map(|(key, value)| (key, Value::String(value)))
+            .collect(),
+    )
+}
+
+fn cwd() -> Result<Value, OpError> {
+    let dir =
+        std::env::current_dir().map_err(|error| io_error(error, "get", "the working directory"))?;
+
+    Ok(path_value(&dir))
+}
+
+/// Ends the process at once, as Node's `process.exit`: timers, running ops and the rest of
+/// the script are dropped. Only what was printed is flushed.
+fn exit(code: i32) -> ! {
+    // Nowhere to report a failed flush to; the process is ending anyway.
+    let _ = std::io::stdout().flush();
+    let _ = std::io::stderr().flush();
+
+    std::process::exit(code)
 }
 
 fn no_such_op(name: &str) -> OpError {
@@ -138,6 +219,17 @@ impl<'a> Args<'a> {
         match self.take(index) {
             Value::Number(number) if number.is_finite() => Ok(number),
             _ => Err(self.wrong(index, "a finite number")),
+        }
+    }
+
+    /// A process exit code: a whole number, or 0 when it is left out.
+    fn exit_code(&mut self, index: usize) -> Result<i32, OpError> {
+        match self.take(index) {
+            Value::Undefined => Ok(0),
+            Value::Number(number) if number.fract() == 0.0 && number.abs() < 2e9 => {
+                Ok(number as i32)
+            }
+            _ => Err(self.wrong(index, "a whole number")),
         }
     }
 

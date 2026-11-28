@@ -6,7 +6,6 @@ mod ops;
 mod typescript;
 
 use std::fmt;
-use std::path::Path;
 
 use nerv_engine::{Engine, ScriptError};
 
@@ -33,24 +32,19 @@ impl fmt::Display for RunError {
 
 impl std::error::Error for RunError {}
 
-/// Runs the prelude, then the file at `path` as the main module, then the event loop until nothing is left.
-/// The engine must have been made with `event_loop` as its scheduler.
+/// Runs the prelude, then the host's script as the main module, then the event loop until
+/// nothing is left. The engine must have been made with `event_loop` as its scheduler and
+/// `host` for its sync ops.
 pub fn run_file(
     engine: &mut impl Engine,
     event_loop: &EventLoop,
-    path: &Path,
+    host: &Host,
 ) -> Result<(), RunError> {
-    // The absolute path names the module, so stack traces point at the real file.
-    let path = std::fs::canonicalize(path).map_err(|error| RunError::Missing {
-        path: path.display().to_string(),
-        error,
-    })?;
-
     engine
         .run_main(modules::PRELUDE)
         .map_err(RunError::Script)?;
 
     event_loop
-        .run(engine, &path.to_string_lossy())
+        .run(engine, &host.script_path().to_string_lossy())
         .map_err(RunError::Script)
 }

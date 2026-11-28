@@ -7,12 +7,12 @@ use engine_quickjs::{Embedding, QuickJs};
 use nerv_engine::{Output, Stream};
 use nerv_runtime::{EventLoop, FileModules, Host};
 
-const USAGE: &str = "usage: nerv run <file>";
+const USAGE: &str = "usage: nerv run <file> [args...]";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
 
-    let [command, file] = args.as_slice() else {
+    let [command, file, script_args @ ..] = args.as_slice() else {
         return usage();
     };
 
@@ -20,16 +20,21 @@ fn main() -> ExitCode {
         return usage();
     }
 
-    run(Path::new(file))
+    run(Path::new(file), script_args.to_vec())
 }
 
-fn run(file: &Path) -> ExitCode {
+fn run(file: &Path, args: Vec<String>) -> ExitCode {
+    let host = match Host::new(file, args) {
+        Ok(host) => Rc::new(host),
+        Err(error) => return fail(&error),
+    };
+
     let event_loop = Rc::new(EventLoop::new());
     let embedding = Embedding {
         output: terminal(),
         modules: Rc::new(FileModules::new()),
         scheduler: event_loop.clone(),
-        sync_ops: Rc::new(Host::new()),
+        sync_ops: host.clone(),
     };
 
     let mut engine = match QuickJs::new(embedding) {
@@ -37,7 +42,7 @@ fn run(file: &Path) -> ExitCode {
         Err(error) => return fail(&error),
     };
 
-    match nerv_runtime::run_file(&mut engine, &event_loop, file) {
+    match nerv_runtime::run_file(&mut engine, &event_loop, &host) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => fail(&error),
     }

@@ -91,10 +91,12 @@ fn a_missing_file_is_reported() {
 
 #[test]
 fn wrong_arguments_print_usage() {
-    let output = nerv(&[]);
+    for args in [&[][..], &["run"], &["start", "x.js"]] {
+        let output = nerv(args);
 
-    assert_eq!(output.status.code(), Some(2));
-    assert_eq!(text(&output.stderr), "usage: nerv run <file>\n");
+        assert_eq!(output.status.code(), Some(2));
+        assert_eq!(text(&output.stderr), "usage: nerv run <file> [args...]\n");
+    }
 }
 
 #[test]
@@ -238,6 +240,32 @@ fn an_unknown_sync_op_throws_enosys() {
     assert_eq!(
         text(&output.stdout),
         "ENOSYS there is no op called no.such.op\n"
+    );
+}
+
+#[test]
+fn process_gives_arguments_environment_and_exit() {
+    let dir = std::fs::canonicalize(env!("CARGO_TARGET_TMPDIR")).expect("the directory exists");
+    let output = Command::new(env!("CARGO_BIN_EXE_nerv"))
+        .args([
+            "run",
+            script("process.js").to_str().unwrap(),
+            "7",
+            "two words",
+        ])
+        .env("NERV_TEST_VALUE", "set")
+        .env_remove("NERV_TEST_MISSING")
+        .current_dir(&dir)
+        .output()
+        .expect("nerv starts");
+
+    assert_eq!(output.status.code(), Some(7), "{}", text(&output.stderr));
+    assert_eq!(
+        text(&output.stdout),
+        format!(
+            "[\"7\",\"two words\"]\ntrue true\nset string undefined\n{}\nEINVAL\nexiting\n",
+            dir.display()
+        )
     );
 }
 
