@@ -58,6 +58,27 @@ pub fn start(
             args.number(1)?,
             args.pairs(2)?,
         )),
+        "process.spawn" => {
+            let spawn = crate::child::parse(args.string(0)?, args.take(1), args.take(2))?;
+
+            // On Tokio, which watches the child for its exit.
+            Box::pin(async move { crate::child::start(&resources, &spawn) })
+        }
+        "process.wait" => {
+            let id = args.id(0)?;
+
+            Box::pin(async move { resources.wait_child(id).await })
+        }
+        "process.kill" => {
+            let (id, pid) = (args.id(0)?, args.id(1)?);
+            let signal = crate::child::signal_number(&args.string(2)?)?;
+
+            Box::pin(async move {
+                resources
+                    .signal_child(id, pid as u32, signal)
+                    .map(|()| Value::Undefined)
+            })
+        }
         "net.fetch" => Box::pin(fetch(
             resources,
             args.string(0)?,
@@ -213,6 +234,11 @@ impl SyncOps for Host {
             "process.cwd" => cwd(),
             "process.platform" => Ok(platform()),
             "process.terminals" => Ok(terminals()),
+            "process.spawnSync" => {
+                let spawn = crate::child::parse(args.string(0)?, args.take(1), args.take(2))?;
+
+                crate::child::run_sync(&spawn, args.body(3)?)
+            }
             "sqlite.open" => self
                 .databases
                 .open(&args.string(0)?, args.flag(1)?, args.flag(2)?),

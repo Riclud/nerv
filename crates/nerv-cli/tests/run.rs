@@ -770,6 +770,26 @@ fn parse_args_reads_a_command_line_as_node_does() {
 }
 
 #[test]
+fn programs_are_started_piped_waited_and_killed() {
+    let output = run("spawn.js");
+
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert_eq!(
+        text(&output.stdout),
+        r#"["number","hello from echo\n",0,0]
+["line one\nline two\n",0]
+[null,"oops\n",3,3]
+[143,null,"SIGTERM",true]
+"/\n"
+"set-\n"
+"ENOENT"
+[2,null,"fed in","err\n"]
+0
+"#
+    );
+}
+
+#[test]
 fn an_unref_timer_fires_but_does_not_keep_the_program_alive() {
     let output = run_with_internals("timer-unref.js");
 

@@ -21,6 +21,11 @@ pub enum Resource {
         tokio::sync::mpsc::Receiver<crate::http::Arrival>,
         tokio::sync::watch::Receiver<()>,
     ),
+    /// A program the script started, and its pipes.
+    Child(tokio::process::Child),
+    ChildIn(tokio::process::ChildStdin),
+    ChildOut(tokio::process::ChildStdout),
+    ChildErr(tokio::process::ChildStderr),
     /// The way back for a reply; taken once it is sent.
     Reply(Option<tokio::sync::oneshot::Sender<hyper::Response<crate::http::ReplyBody>>>),
 }
@@ -146,17 +151,9 @@ impl Resources {
         let mut resource = slot.lock().await;
 
         match &mut *resource {
-            Resource::File(file) => {
-                let mut bytes = Vec::with_capacity(size);
-
-                // `read_buf` fills the spare capacity, so the buffer is never zeroed first.
-                let read = file
-                    .read_buf(&mut bytes)
-                    .await
-                    .map_err(|error| crate::ops::io_error(error, "read", "the file"))?;
-
-                Ok((read > 0).then_some(bytes))
-            }
+            Resource::File(file) => read_some(file, size, "the file").await,
+            Resource::ChildOut(pipe) => read_some(pipe, size, "the output").await,
+            Resource::ChildErr(pipe) => read_some(pipe, size, "the error output").await,
             other => piece(other).await,
         }
     }
@@ -167,15 +164,9 @@ impl Resources {
         let mut resource = slot.lock().await;
 
         match &mut *resource {
-            Resource::File(file) => {
-                let mut bytes = Vec::new();
-
-                file.read_to_end(&mut bytes)
-                    .await
-                    .map_err(|error| crate::ops::io_error(error, "read", "the file"))?;
-
-                Ok(bytes)
-            }
+            Resource::File(file) => read_rest(file, "the file").await,
+            Resource::ChildOut(pipe) => read_rest(pipe, "the output").await,
+            Resource::ChildErr(pipe) => read_rest(pipe, "the error output").await,
             other => {
                 let mut bytes = Vec::new();
 
@@ -206,18 +197,53 @@ impl Resources {
                 .map_err(|_| OpError::new("ECONNRESET", "ECONNRESET: the client went away"));
         }
 
-        let Resource::File(file) = &mut *resource else {
-            return Err(OpError::new("EBADF", "EBADF: that cannot be written"));
+        let written = match &mut *resource {
+            Resource::File(file) => write_all(file, &bytes).await,
+            Resource::ChildIn(pipe) => write_all(pipe, &bytes).await,
+            _ => return Err(OpError::new("EBADF", "EBADF: that cannot be written")),
         };
 
-        let written = async {
-            file.write_all(&bytes).await?;
-            file.flush().await
+        written.map_err(|error| crate::ops::io_error(error, "write", "the file"))
+    }
+
+    /// Waits for a child to end: `{ code, signal }`.
+    pub async fn wait_child(&self, id: u64) -> Result<nerv_engine::Value, OpError> {
+        let slot = self.get(id)?;
+        let mut resource = slot.lock().await;
+
+        let Resource::Child(child) = &mut *resource else {
+            return Err(OpError::new("EBADF", "EBADF: that is not a program"));
         };
 
-        written
+        let status = child
+            .wait()
             .await
-            .map_err(|error| crate::ops::io_error(error, "write", "the file"))
+            .map_err(|error| crate::ops::io_error(error, "wait for", "the program"))?;
+
+        Ok(crate::child::exit_value(status))
+    }
+
+    /// Sends a signal to a child that is still running; one that ended already is left be.
+    /// It does not wait for the lock a `wait` holds, so a running child can be killed.
+    pub fn signal_child(&self, id: u64, pid: u32, signal: i32) -> Result<(), OpError> {
+        self.get(id)?;
+
+        #[cfg(unix)]
+        {
+            // SAFETY: kill only sends a signal; the pid is this child's, which nerv has not
+            // waited for (a waited child's resource would be closed by now).
+            let sent = unsafe { libc_kill(pid as i32, signal) };
+
+            if sent != 0 {
+                return Err(crate::ops::io_error(
+                    std::io::Error::last_os_error(),
+                    "signal",
+                    "the program",
+                ));
+            }
+        }
+
+        Ok(())
     }
 
     fn get(&self, id: u64) -> Result<Slot, OpError> {
@@ -231,6 +257,50 @@ impl Resources {
         // A panic while holding the lock leaves the map itself whole.
         self.open.lock().unwrap_or_else(PoisonError::into_inner)
     }
+}
+
+#[cfg(unix)]
+unsafe extern "C" {
+    #[link_name = "kill"]
+    fn libc_kill(pid: i32, signal: i32) -> i32;
+}
+
+async fn read_some(
+    reader: &mut (impl tokio::io::AsyncRead + Unpin),
+    size: usize,
+    what: &str,
+) -> Result<Option<Vec<u8>>, OpError> {
+    let mut bytes = Vec::with_capacity(size);
+
+    // `read_buf` fills the spare capacity, so the buffer is never zeroed first.
+    let read = reader
+        .read_buf(&mut bytes)
+        .await
+        .map_err(|error| crate::ops::io_error(error, "read", what))?;
+
+    Ok((read > 0).then_some(bytes))
+}
+
+async fn read_rest(
+    reader: &mut (impl tokio::io::AsyncRead + Unpin),
+    what: &str,
+) -> Result<Vec<u8>, OpError> {
+    let mut bytes = Vec::new();
+
+    reader
+        .read_to_end(&mut bytes)
+        .await
+        .map_err(|error| crate::ops::io_error(error, "read", what))?;
+
+    Ok(bytes)
+}
+
+async fn write_all(
+    writer: &mut (impl tokio::io::AsyncWrite + Unpin),
+    bytes: &[u8],
+) -> std::io::Result<()> {
+    writer.write_all(bytes).await?;
+    writer.flush().await
 }
 
 /// The next piece of a body that came over the network, or `None` at its end.
