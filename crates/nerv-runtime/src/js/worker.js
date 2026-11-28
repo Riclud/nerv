@@ -78,12 +78,14 @@ export class Worker extends EventTarget {
     }
   }
 
-  #end() {
+  #end(terminate = false) {
     if (this.#ended) return
 
     this.#ended = true
     this.#listening?.()
-    void this.#started.then(() => Promise.all([op("res.close", this.#to), op("res.close", this.#from)]))
+    void this.#started.then(() => {
+      return Promise.all([op(terminate ? "worker.terminate" : "res.close", this.#to), op("res.close", this.#from)])
+    })
   }
 
   /** Sends a copy of `data` to the worker; messages arrive in the order they were sent. */
@@ -93,9 +95,9 @@ export class Worker extends EventTarget {
     })
   }
 
-  /** Lets the worker go: it gets no more messages, and this side hears nothing more of it. */
+  /** Stops the worker where it is, even in the middle of a long computation. */
   terminate() {
-    this.#end()
+    this.#end(true)
   }
 
   /** Lets the program end while the worker is still there. */

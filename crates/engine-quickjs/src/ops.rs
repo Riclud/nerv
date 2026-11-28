@@ -465,6 +465,7 @@ mod tests {
             modules: Rc::new(Script),
             scheduler: recorder.clone(),
             sync_ops: Rc::new(Echo),
+            interrupt: None,
         })
         .expect("the engine starts");
 

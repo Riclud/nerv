@@ -91,6 +91,15 @@ pub fn start(
                 })
             })
         }
+        "worker.terminate" => {
+            let id = args.id(0)?;
+
+            Box::pin(async move {
+                resources.terminate_worker(id);
+
+                Ok(Value::Undefined)
+            })
+        }
         "worker.receive" => {
             let id = args.id(0)?;
 

@@ -13,6 +13,8 @@ mod text;
 mod timers;
 
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use nerv_engine::{Completion, Engine, Modules, Output, Scheduler, ScriptError, Stop, SyncOps};
 use rquickjs::promise::PromiseState;
@@ -29,6 +31,9 @@ pub struct Embedding {
     pub modules: Rc<dyn Modules>,
     pub scheduler: Rc<dyn Scheduler>,
     pub sync_ops: Rc<dyn SyncOps>,
+    /// Raised from another thread to stop the script where it is, even in a busy loop: how
+    /// a worker is terminated. `None` when nothing may stop it that way.
+    pub interrupt: Option<Arc<AtomicBool>>,
 }
 
 pub struct QuickJs {
@@ -50,9 +55,17 @@ impl QuickJs {
             modules,
             scheduler,
             sync_ops,
+            interrupt,
         } = embedding;
 
         let runtime = Runtime::new().map_err(engine_error)?;
+
+        if let Some(interrupt) = interrupt {
+            // QuickJS asks now and then while it runs; a raised flag ends the script with an
+            // error no catch sees.
+            runtime
+                .set_interrupt_handler(Some(Box::new(move || interrupt.load(Ordering::Relaxed))));
+        }
         let timers = SharedTimers::default();
         let ops = SharedOps::default();
         let rejections = SharedRejections::default();

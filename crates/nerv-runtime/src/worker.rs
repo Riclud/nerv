@@ -5,6 +5,7 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 use nerv_engine::Value;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
@@ -15,10 +16,12 @@ pub enum Envelope {
     Error(String),
 }
 
-/// The worker's ends: messages from the parent, and the way back.
+/// The worker's ends: messages from the parent, the way back, and the flag the parent
+/// raises to terminate it.
 pub struct Link {
     pub inbox: UnboundedReceiver<Value>,
     pub outbox: UnboundedSender<Envelope>,
+    pub stop: Arc<AtomicBool>,
 }
 
 /// Starts the script at the path on a new thread, with the link to its parent.
@@ -28,6 +31,15 @@ pub type Launcher = Arc<dyn Fn(PathBuf, Link) + Send + Sync>;
 pub fn channels() -> (UnboundedSender<Value>, UnboundedReceiver<Envelope>, Link) {
     let (to_worker, inbox) = unbounded_channel();
     let (outbox, from_worker) = unbounded_channel();
+    let stop = Arc::default();
 
-    (to_worker, from_worker, Link { inbox, outbox })
+    (
+        to_worker,
+        from_worker,
+        Link {
+            inbox,
+            outbox,
+            stop,
+        },
+    )
 }

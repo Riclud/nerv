@@ -913,6 +913,14 @@ true
 }
 
 #[test]
+fn terminate_stops_a_worker_in_a_loop_that_never_yields() {
+    let output = run_in_temp_dir("worker-terminate.js", |_| {});
+
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert_eq!(text(&output.stdout), "\"spinning\"\n[true,true]\n");
+}
+
+#[test]
 fn an_unref_timer_fires_but_does_not_keep_the_program_alive() {
     let output = run_with_internals("timer-unref.js");
 

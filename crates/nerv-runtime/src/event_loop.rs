@@ -61,6 +61,8 @@ pub struct EventLoop {
     ready: RefCell<Vec<Completion>>,
     // Files and bodies left open between ops; what is still open closes with the loop.
     resources: Arc<Resources>,
+    // A worker's: raised by its parent to end it, even while it waits.
+    stop: OnceCell<Arc<std::sync::atomic::AtomicBool>>,
 }
 
 impl Default for EventLoop {
@@ -75,6 +77,7 @@ impl Default for EventLoop {
             finished,
             ready: RefCell::default(),
             resources: Arc::default(),
+            stop: OnceCell::new(),
         }
     }
 }
@@ -183,6 +186,17 @@ impl EventLoop {
         Self::default()
     }
 
+    /// Ends the loop once `stop` is raised: a terminated worker's loop.
+    pub fn stop_when(&self, stop: Arc<std::sync::atomic::AtomicBool>) {
+        let _ = self.stop.set(stop);
+    }
+
+    fn stopped(&self) -> bool {
+        self.stop
+            .get()
+            .is_some_and(|stop| stop.load(std::sync::atomic::Ordering::Relaxed))
+    }
+
     /// Lets scripts on this loop start workers.
     pub fn set_launcher(&self, launcher: crate::worker::Launcher) {
         self.resources.set_launcher(launcher);
@@ -205,6 +219,10 @@ impl EventLoop {
 
         loop {
             check(engine, &mut main_done)?;
+
+            if self.stopped() {
+                return Err(Stop::Exit(0));
+            }
 
             let next = self.next_deadline();
 
@@ -321,6 +339,13 @@ impl EventLoop {
     }
 
     fn receive(&self, deadline: Option<Instant>) -> Option<Completion> {
+        // A loop that can be stopped from outside wakes now and then to look.
+        let deadline = match (deadline, self.stop.get()) {
+            (_, None) => deadline,
+            (Some(deadline), Some(_)) => Some(deadline.min(Instant::now() + STOP_CHECK)),
+            (None, Some(_)) => Some(Instant::now() + STOP_CHECK),
+        };
+
         let Some(deadline) = deadline else {
             return self.finished.recv().ok();
         };
@@ -350,6 +375,9 @@ impl EventLoop {
             .map(|(deadline, _)| *deadline)
     }
 }
+
+// How often a worker's loop that waits looks whether it was terminated.
+const STOP_CHECK: Duration = Duration::from_millis(50);
 
 fn sleep_until(deadline: Option<Instant>) {
     let Some(deadline) = deadline else {

@@ -48,6 +48,9 @@ pub struct Resources {
     tasks: Mutex<HashMap<u64, tokio::task::AbortHandle>>,
     // How a worker is started; the binary sets it, since only it knows the engine.
     launcher: std::sync::OnceLock<crate::worker::Launcher>,
+    // The flag that terminates each worker, by the id of the way to it; apart from the
+    // resource's lock, so a post under way cannot hold a terminate back.
+    stops: Mutex<HashMap<u64, Arc<std::sync::atomic::AtomicBool>>>,
 }
 
 impl Drop for Resources {
@@ -114,14 +117,19 @@ impl Resources {
             .ok_or_else(|| OpError::new("ENOSYS", "ENOSYS: this runtime cannot start workers"))?;
 
         let (to, from, link) = crate::worker::channels();
+        let stop = link.stop.clone();
 
         launcher(path, link);
 
+        let to = self.add(Resource::WorkerTo(to));
+
+        self.stops
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(to, stop);
+
         Ok(nerv_engine::Value::Object(vec![
-            (
-                "to".into(),
-                nerv_engine::Value::Number(self.add(Resource::WorkerTo(to)) as f64),
-            ),
+            ("to".into(), nerv_engine::Value::Number(to as f64)),
             (
                 "from".into(),
                 nerv_engine::Value::Number(self.add(Resource::WorkerFrom(from)) as f64),
@@ -145,6 +153,22 @@ impl Resources {
         let _ = to.send(message);
 
         Ok(())
+    }
+
+    /// Stops a worker wherever it is: the flag ends its script at the next check, and the
+    /// way to it closes.
+    pub fn terminate_worker(&self, id: u64) {
+        let stop = self
+            .stops
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&id);
+
+        if let Some(stop) = stop {
+            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+
+        self.close(id);
     }
 
     /// The next message from a worker, or `None` once it ended.

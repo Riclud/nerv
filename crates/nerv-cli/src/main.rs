@@ -5,6 +5,7 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use engine_quickjs::{Embedding, QuickJs};
 use nerv_engine::{Output, ScriptError, Stream};
@@ -44,6 +45,14 @@ fn run(file: &Path, args: Vec<String>) -> ExitCode {
 
 /// A fresh engine and event loop for `host`'s script.
 fn start(host: &Rc<Host>) -> Result<(QuickJs, Rc<EventLoop>), ScriptError> {
+    start_stoppable(host, None)
+}
+
+/// Like `start`, for a script that `stop` ends wherever it is: a worker.
+fn start_stoppable(
+    host: &Rc<Host>,
+    stop: Option<Arc<AtomicBool>>,
+) -> Result<(QuickJs, Rc<EventLoop>), ScriptError> {
     let event_loop = Rc::new(EventLoop::new());
 
     event_loop.set_launcher(launcher());
@@ -52,7 +61,12 @@ fn start(host: &Rc<Host>) -> Result<(QuickJs, Rc<EventLoop>), ScriptError> {
         modules: Rc::new(modules()),
         scheduler: event_loop.clone(),
         sync_ops: host.clone(),
+        interrupt: stop.clone(),
     })?;
+
+    if let Some(stop) = stop {
+        event_loop.stop_when(stop);
+    }
 
     Ok((engine, event_loop))
 }
@@ -68,7 +82,11 @@ fn launcher() -> Launcher {
 }
 
 fn run_worker(path: &Path, link: Link) {
-    let Link { inbox, outbox } = link;
+    let Link {
+        inbox,
+        outbox,
+        stop,
+    } = link;
 
     let host = match Host::for_worker(path, outbox.clone()) {
         Ok(host) => Rc::new(host),
@@ -79,14 +97,19 @@ fn run_worker(path: &Path, link: Link) {
         }
     };
 
-    let (mut engine, event_loop) = match start(&host) {
+    let (mut engine, event_loop) = match start_stoppable(&host, Some(stop.clone())) {
         Ok(started) => started,
         Err(error) => return host.report_failure(error.to_string()),
     };
 
     host.set_inbox(event_loop.adopt_inbox(inbox));
 
-    if let Err(error) = nerv_runtime::run_worker(&mut engine, &event_loop, &host) {
+    let result = nerv_runtime::run_worker(&mut engine, &event_loop, &host);
+
+    // A terminated worker's interruption is not news to anyone.
+    if let Err(error) = result
+        && !stop.load(Ordering::Relaxed)
+    {
         host.report_failure(error.to_string());
     }
 }
