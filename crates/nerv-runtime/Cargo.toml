@@ -9,4 +9,6 @@ rust-version.workspace = true
 nerv-engine.workspace = true
 oxc.workspace = true
 oxc_sourcemap.workspace = true
+reqwest.workspace = true
+rustls.workspace = true
 tokio.workspace = true

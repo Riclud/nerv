@@ -5,6 +5,7 @@ use std::fs::{FileTimes, Metadata};
 use std::future::Future;
 use std::io::ErrorKind;
 use std::pin::Pin;
+use std::sync::OnceLock;
 use std::time::{Duration, SystemTime};
 
 use nerv_engine::{OpError, Value};
@@ -33,6 +34,14 @@ pub fn start(name: &str, args: Vec<Value>) -> Result<OpFuture, OpError> {
         "fs.exists" => Box::pin(exists(args.string(0)?)),
         "fs.setTimes" => Box::pin(set_times(args.string(0)?, args.number(1)?, args.number(2)?)),
         "fs.realPath" => Box::pin(real_path(args.string(0)?)),
+        "text.encode" => Box::pin(encode_text(args.string(0)?)),
+        "text.decode" => Box::pin(decode_text(args.bytes(0)?)),
+        "net.fetch" => Box::pin(fetch(
+            args.string(0)?,
+            args.string(1)?,
+            args.pairs(2)?,
+            args.body(3)?,
+        )),
         _ => {
             return Err(OpError::new(
                 "ENOSYS",
@@ -73,6 +82,35 @@ impl<'a> Args<'a> {
         match self.take(index) {
             Value::Bytes(bytes) => Ok(bytes),
             _ => Err(self.wrong(index, "a Uint8Array")),
+        }
+    }
+
+    /// A list of `[name, value]` string pairs, like request headers.
+    fn pairs(&mut self, index: usize) -> Result<Vec<(String, String)>, OpError> {
+        let Value::Array(items) = self.take(index) else {
+            return Err(self.wrong(index, "an array of pairs"));
+        };
+
+        items
+            .into_iter()
+            .map(|item| match item {
+                Value::Array(pair) => match <[Value; 2]>::try_from(pair) {
+                    Ok([Value::String(name), Value::String(value)]) => Some((name, value)),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect::<Option<Vec<_>>>()
+            .ok_or_else(|| self.wrong(index, "an array of [string, string] pairs"))
+    }
+
+    /// A request body: text, bytes, or nothing.
+    fn body(&mut self, index: usize) -> Result<Option<Vec<u8>>, OpError> {
+        match self.take(index) {
+            Value::Undefined | Value::Null => Ok(None),
+            Value::String(text) => Ok(Some(text.into_bytes())),
+            Value::Bytes(bytes) => Ok(Some(bytes)),
+            _ => Err(self.wrong(index, "a string, a Uint8Array or null")),
         }
     }
 
@@ -323,6 +361,117 @@ async fn real_path(path: String) -> Result<Value, OpError> {
         .map_err(|error| io_error(error, "resolve", &path))?;
 
     Ok(Value::String(real.to_string_lossy().into_owned()))
+}
+
+async fn encode_text(text: String) -> Result<Value, OpError> {
+    Ok(Value::Bytes(text.into_bytes()))
+}
+
+/// The UTF-8 text of `bytes`, like `TextDecoder` does it: a leading byte order mark goes
+/// and bad sequences become U+FFFD. QuickJS has no `TextDecoder` of its own.
+async fn decode_text(bytes: Vec<u8>) -> Result<Value, OpError> {
+    let text = String::from_utf8_lossy(&bytes);
+
+    Ok(Value::String(
+        text.strip_prefix('\u{feff}').unwrap_or(&text).to_string(),
+    ))
+}
+
+/// One HTTP request with redirects followed. The whole body is buffered before JS sees
+/// it; streaming comes later, with a use for it.
+async fn fetch(
+    method: String,
+    url: String,
+    headers: Vec<(String, String)>,
+    body: Option<Vec<u8>>,
+) -> Result<Value, OpError> {
+    let failed = |error: reqwest::Error| fetch_error(&error, &url);
+    let method = reqwest::Method::from_bytes(method.as_bytes())
+        .map_err(|_| OpError::new("EINVAL", format!("EINVAL: {method} is not an HTTP method")))?;
+
+    let mut request = client()?.request(method, &url);
+
+    for (name, value) in headers {
+        request = request.header(name, value);
+    }
+
+    if let Some(body) = body {
+        request = request.body(body);
+    }
+
+    let response = request.send().await.map_err(failed)?;
+    let status = response.status();
+    let final_url = response.url().to_string();
+    let headers = response
+        .headers()
+        .iter()
+        .map(|(name, value)| {
+            Value::Array(vec![
+                Value::String(name.as_str().to_string()),
+                Value::String(String::from_utf8_lossy(value.as_bytes()).into_owned()),
+            ])
+        })
+        .collect();
+    let body = response.bytes().await.map_err(failed)?;
+
+    Ok(Value::Object(vec![
+        ("status".into(), Value::Number(f64::from(status.as_u16()))),
+        (
+            "statusText".into(),
+            Value::String(status.canonical_reason().unwrap_or_default().to_string()),
+        ),
+        ("url".into(), Value::String(final_url)),
+        ("headers".into(), Value::Array(headers)),
+        ("body".into(), Value::Bytes(body.to_vec())),
+    ]))
+}
+
+/// The one HTTP client, made on the first fetch and shared by all of them.
+fn client() -> Result<&'static reqwest::Client, OpError> {
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+
+    if let Some(client) = CLIENT.get() {
+        return Ok(client);
+    }
+
+    // It only fails when a provider is already installed, which is just as good.
+    let _ = rustls::crypto::ring::default_provider().install_default();
+
+    let client = reqwest::Client::builder()
+        .build()
+        .map_err(|error| fetch_error(&error, "the HTTP client"))?;
+
+    Ok(CLIENT.get_or_init(|| client))
+}
+
+fn fetch_error(error: &reqwest::Error, url: &str) -> OpError {
+    let mut message = error.to_string();
+    let mut source = std::error::Error::source(error);
+    let mut io_kind = None;
+
+    while let Some(cause) = source {
+        message = format!("{message}: {cause}");
+
+        if let Some(io) = cause.downcast_ref::<std::io::Error>() {
+            io_kind = Some(io.kind());
+        }
+
+        source = cause.source();
+    }
+
+    let code = match io_kind {
+        _ if error.is_builder() => "EINVAL",
+        _ if error.is_timeout() => "ETIMEDOUT",
+        _ if error.is_redirect() => "ERR_TOO_MANY_REDIRECTS",
+        _ if message.contains("dns error") => "ENOTFOUND",
+        Some(ErrorKind::ConnectionRefused) => "ECONNREFUSED",
+        Some(ErrorKind::ConnectionReset) => "ECONNRESET",
+        Some(ErrorKind::ConnectionAborted) => "ECONNABORTED",
+        Some(ErrorKind::TimedOut) => "ETIMEDOUT",
+        _ => "EIO",
+    };
+
+    OpError::new(code, format!("{code}: cannot fetch {url}: {message}"))
 }
 
 /// Node's error codes, so code written for Node checks `error.code` the same way.

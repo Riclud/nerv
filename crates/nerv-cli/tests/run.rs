@@ -1,3 +1,5 @@
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -339,6 +341,184 @@ false
 [false,true]
 false
 "ENOENT"
+"#
+    );
+}
+
+/// One request as the test server sees it.
+struct Request {
+    method: String,
+    path: String,
+    headers: Vec<(String, String)>,
+    body: String,
+}
+
+fn read_request(stream: &mut TcpStream) -> Request {
+    let mut data = Vec::new();
+    let mut chunk = [0; 1024];
+
+    let head_end = loop {
+        let read = stream.read(&mut chunk).expect("the request arrives");
+
+        data.extend_from_slice(&chunk[..read]);
+
+        if let Some(at) = data.windows(4).position(|window| window == b"\r\n\r\n") {
+            break at + 4;
+        }
+
+        assert!(read > 0, "the client hung up before the request ended");
+    };
+
+    let head = String::from_utf8_lossy(&data[..head_end]).into_owned();
+    let mut lines = head.lines();
+    let mut start = lines.next().expect("a request line").split(' ');
+    let method = start.next().expect("a method").to_string();
+    let path = start.next().expect("a path").to_string();
+    let headers: Vec<(String, String)> = lines
+        .filter_map(|line| line.split_once(':'))
+        .map(|(name, value)| (name.to_ascii_lowercase(), value.trim().to_string()))
+        .collect();
+    let length: usize = headers
+        .iter()
+        .find(|(name, _)| name == "content-length")
+        .map_or(0, |(_, value)| value.parse().expect("a length"));
+
+    while data.len() < head_end + length {
+        let read = stream.read(&mut chunk).expect("the body arrives");
+
+        data.extend_from_slice(&chunk[..read]);
+    }
+
+    Request {
+        method,
+        path,
+        headers,
+        body: String::from_utf8_lossy(&data[head_end..head_end + length]).into_owned(),
+    }
+}
+
+fn respond(stream: &mut TcpStream, status: &str, headers: &[&str], body: &[u8]) {
+    let mut head = format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\n", body.len());
+
+    for header in headers {
+        head.push_str(header);
+        head.push_str("\r\n");
+    }
+
+    head.push_str("Connection: close\r\n\r\n");
+    stream.write_all(head.as_bytes()).expect("the head is sent");
+    stream.write_all(body).expect("the body is sent");
+}
+
+fn answer(mut stream: TcpStream) {
+    let request = read_request(&mut stream);
+    let header = |name: &str| {
+        request
+            .headers
+            .iter()
+            .find(|(key, _)| key == name)
+            .map_or("-", |(_, value)| value.as_str())
+            .to_string()
+    };
+
+    match request.path.as_str() {
+        "/text" => respond(
+            &mut stream,
+            "200 OK",
+            &[
+                "Content-Type: text/plain; charset=utf-8",
+                "X-Thing: a thing",
+            ],
+            b"hello from the server",
+        ),
+        "/json" => respond(
+            &mut stream,
+            "200 OK",
+            &["Content-Type: application/json"],
+            br#"{"ok":true,"list":[1,"two",null],"nested":{"x":1.5}}"#,
+        ),
+        "/redirect" => respond(&mut stream, "302 Found", &["Location: /text"], b""),
+        "/echo" => {
+            let echoed = format!("{}|{}|{}", request.method, request.body, header("x-test"));
+
+            respond(&mut stream, "200 OK", &[], echoed.as_bytes());
+        }
+        "/bytes" => respond(&mut stream, "200 OK", &[], &(0..=255).collect::<Vec<u8>>()),
+        "/bad-utf8" => respond(&mut stream, "200 OK", &[], b"a\xffb"),
+        _ => respond(&mut stream, "404 Not Found", &[], b"nothing here"),
+    }
+}
+
+/// Answers on a free local port, one thread per connection, for as long as the test runs.
+fn serve() -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("a port is free");
+    let port = listener.local_addr().expect("an address").port();
+
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            std::thread::spawn(move || answer(stream));
+        }
+    });
+
+    port
+}
+
+/// A port that was free a moment ago and has nobody listening.
+fn dead_port() -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("a port is free");
+
+    listener.local_addr().expect("an address").port()
+}
+
+#[test]
+fn fetch_talks_to_a_local_server() {
+    let port = serve();
+    let dead = dead_port();
+    let output = run_in_temp_dir("fetch-local.js", |dir| {
+        std::fs::write(dir.join("port"), port.to_string()).expect("the port is written");
+        std::fs::write(dir.join("dead-port"), dead.to_string()).expect("the port is written");
+    });
+
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert_eq!(
+        text(&output.stdout),
+        r#"["function","function","function",false]
+[200,"OK",true,true]
+["text/plain; charset=utf-8",true,"a thing"]
+[null,["connection","content-length","content-type","x-thing"],4]
+connection: close
+content-length: 21
+content-type: text/plain; charset=utf-8
+x-thing: a thing
+false
+hello from the server
+true
+["text",true,"the body of this response was already read"]
+["json",true,"the body of this response was already read"]
+["bytes",true,"the body of this response was already read"]
+["arrayBuffer",true,"the body of this response was already read"]
+{"ok":true,"list":[1,"two",null],"nested":{"x":1.5}}
+[200,true,"hello from the server"]
+[404,"Not Found",false,"nothing here"]
+POST|ping é|object
+PUT|hi|pairs
+PATCH||headers
+[true,256,0,255]
+true
+true
+[true,"fetch failed","ECONNREFUSED"]
+true
+"EINVAL"
+"EINVAL"
+"a GET request cannot have a body"
+"a body must be a string, a Uint8Array or null"
+["a, b","spaced",[["content-type","a, b"],["x-other","spaced"]]]
+[[["x-other","set"]],false]
+[["a","1"]]
+"TypeError"
+[201,true,"Made","","text/plain;charset=UTF-8"]
+["made here",false,2]
+"RangeError"
 "#
     );
 }

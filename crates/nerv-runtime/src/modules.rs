@@ -10,7 +10,14 @@ use oxc_sourcemap::SourceMap;
 use crate::typescript;
 
 /// Modules that ship inside nerv, by name.
-const BUILTINS: [(&str, &str); 1] = [("nerv:fs", include_str!("js/fs.js"))];
+const BUILTINS: [(&str, &str); 3] = [
+    ("nerv:fs", include_str!("js/fs.js")),
+    ("nerv:fetch", include_str!("js/fetch.js")),
+    (PRELUDE, include_str!("js/prelude.js")),
+];
+
+/// Runs before the main module and puts the globals (`fetch` and friends) in place.
+pub const PRELUDE: &str = "nerv:prelude";
 
 #[derive(Default)]
 pub struct FileModules {

@@ -32,7 +32,7 @@ impl fmt::Display for RunError {
 
 impl std::error::Error for RunError {}
 
-/// Runs the file at `path` as the main module, then the event loop until nothing is left.
+/// Runs the prelude, then the file at `path` as the main module, then the event loop until nothing is left.
 /// The engine must have been made with `event_loop` as its scheduler.
 pub fn run_file(
     engine: &mut impl Engine,
@@ -44,6 +44,10 @@ pub fn run_file(
         path: path.display().to_string(),
         error,
     })?;
+
+    engine
+        .run_main(modules::PRELUDE)
+        .map_err(RunError::Script)?;
 
     event_loop
         .run(engine, &path.to_string_lossy())

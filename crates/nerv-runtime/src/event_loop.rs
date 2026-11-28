@@ -9,7 +9,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
-use nerv_engine::{Completion, Engine, OpCall, Scheduler, ScriptError};
+use nerv_engine::{Completion, Engine, OpCall, OpError, Scheduler, ScriptError};
 
 use crate::ops;
 
@@ -96,7 +96,13 @@ impl Scheduler for EventLoop {
         let done = self.done.clone();
 
         self.tokio().spawn(async move {
-            let result = future.await;
+            // A panicking op must still answer, or its promise would wait for ever.
+            let result = tokio::spawn(future).await.unwrap_or_else(|error| {
+                Err(OpError::new(
+                    "EIO",
+                    format!("EIO: op {name} failed: {error}"),
+                ))
+            });
 
             // The loop is gone only when the program has ended; nobody waits for the result.
             let _ = done.send(Completion { id, result });
@@ -237,6 +243,7 @@ impl EventLoop {
     fn tokio(&self) -> &tokio::runtime::Runtime {
         self.tokio.get_or_init(|| {
             tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
                 .thread_name("nerv-io")
                 .build()
                 // Without threads there is no IO at all; nothing sensible can go on.
