@@ -352,18 +352,26 @@ class Body {
 }
 
 let fromNetwork
+let responseHead
+
+const TEXT = "text/plain;charset=UTF-8"
 
 export class Response extends Body {
   #status
   #statusText
+  // Made when first asked for, unless headers were given or the body needs them; until
+  // then the type the body implies waits beside.
   #headers
+  #type = null
 
-  constructor(body = null, init = {}) {
-    const { status = 200, statusText = "", headers = undefined } = init ?? {}
-    const own = new Headers(headers)
+  constructor(body = null, init = undefined) {
+    const status = init?.status === undefined ? 200 : init.status
+    const statusText = init?.statusText === undefined ? "" : init.statusText
+    const given = init?.headers
+    const plain = body === null || typeof body === "string" || body instanceof Uint8Array
+    const own = (given === undefined || given === null) && plain ? null : new Headers(given)
 
-    body = normalBody(body, own)
-    super(body)
+    super(plain ? body : normalBody(body, own))
 
     if (!Number.isInteger(status) || status < 200 || status > 599) {
       throw new RangeError(`invalid response status: ${status}`)
@@ -373,9 +381,15 @@ export class Response extends Body {
     this.#statusText = String(statusText)
     this.#headers = own
 
-    if (typeof body === "string" && !this.#headers.has("content-type")) {
-      this.#headers.set("content-type", "text/plain;charset=UTF-8")
+    if (typeof body !== "string") return
+
+    if (own === null) {
+      this.#type = TEXT
+
+      return
     }
+
+    if (!own.has("content-type")) own.set("content-type", TEXT)
   }
 
   static {
@@ -390,11 +404,18 @@ export class Response extends Body {
 
       return response
     }
+
+    // The status and header pairs as they go out, without making Headers nobody asked for.
+    responseHead = (response) => {
+      if (response.#headers !== null) return [...response.#headers]
+
+      return response.#type === null ? [] : [["content-type", response.#type]]
+    }
   }
 
   /** A response with `value` as JSON, and the content type that says so. */
   clone() {
-    const copy = new Response(null, { status: this.#status, statusText: this.#statusText, headers: this.#headers })
+    const copy = new Response(null, { status: this.#status, statusText: this.#statusText, headers: this.headers })
 
     setBody(copy, splitBody(this))
     urls.set(copy, this.url)
@@ -403,6 +424,14 @@ export class Response extends Body {
   }
 
   static json(value, init = {}) {
+    if (init?.headers === undefined || init?.headers === null) {
+      const response = new Response(JSON.stringify(value), init)
+
+      response.#type = "application/json"
+
+      return response
+    }
+
     const headers = new Headers(init?.headers)
 
     if (!headers.has("content-type")) headers.set("content-type", "application/json")
@@ -429,6 +458,12 @@ export class Response extends Body {
   }
 
   get headers() {
+    if (this.#headers !== null) return this.#headers
+
+    this.#headers = new Headers()
+
+    if (this.#type !== null) this.#headers.set("content-type", this.#type)
+
     return this.#headers
   }
 
@@ -535,6 +570,9 @@ export class Request extends Body {
 
 /** A request that came to `nerv:http`'s server, with its body left in the runtime. */
 export const requestFrom = (raw) => incoming(raw)
+
+/** The header pairs a response goes out with. */
+export const headPairs = (response) => responseHead(response)
 
 /** The body of a response as it was given: text, bytes, a stream, or null. */
 export const bodySource = (response) => rawBody(response)

@@ -1,5 +1,5 @@
 import { cancellableOp, op, opSync } from "nerv:internal/ops"
-import { bodySource, requestFrom } from "nerv:internal/fetch"
+import { bodySource, headPairs, requestFrom } from "nerv:internal/fetch"
 
 // An HTTP server in the shape of Bun's and Deno's: `fetch(request)` gets a standard
 // Request and gives back a Response, or a promise of one. Requests are handled at the same
@@ -14,23 +14,24 @@ const failure = (error) => {
 // A body that is all there already goes in one op; a stream goes a piece at a time.
 // The reply ops also let go of the request's watch on its client, so that costs no op.
 const send = async (raw, response) => {
-  const reply = raw.reply
-  const head = [response.status, [...response.headers]]
+  const { reply, gone } = raw
+  const { status } = response
+  const pairs = headPairs(response)
   const source = bodySource(response)
 
   if (source === null || typeof source === "string" || source instanceof Uint8Array) {
-    await op("http.reply", reply, ...head, source, raw.gone)
+    await op("http.reply", reply, status, pairs, source, gone)
 
     return
   }
 
   if (response.headers.has("content-length")) {
-    await op("http.reply", reply, ...head, await response.bytes(), raw.gone)
+    await op("http.reply", reply, status, pairs, await response.bytes(), gone)
 
     return
   }
 
-  const out = await op("http.replyStream", reply, ...head, raw.gone)
+  const out = await op("http.replyStream", reply, status, pairs, gone)
 
   try {
     for await (const piece of response.body) await op("res.write", out, piece)
