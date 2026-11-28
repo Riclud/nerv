@@ -207,6 +207,21 @@ export class Event {
 
 tag(Event, "Event")
 
+export class CustomEvent extends Event {
+  #detail
+
+  constructor(type, init = {}) {
+    super(type, init)
+    this.#detail = init?.detail ?? null
+  }
+
+  get detail() {
+    return this.#detail
+  }
+}
+
+tag(CustomEvent, "CustomEvent")
+
 // A listener that throws must not stop the others, and nobody awaits a dispatch, so the
 // error leaves through a timer and reaches the uncaught handler, as in Node.
 const report = (error) => {

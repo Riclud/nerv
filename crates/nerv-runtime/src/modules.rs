@@ -39,6 +39,8 @@ const BUILTINS: &[(&str, &str)] = &[
     ("node:crypto", include_str!("js/node/crypto.js")),
     ("nerv:internal/crypto", include_str!("js/crypto.js")),
     ("nerv:internal/url", include_str!("js/url.js")),
+    ("nerv:internal/clone", include_str!("js/clone.js")),
+    ("nerv:internal/navigator", include_str!("js/navigator.js")),
     ("node:url", include_str!("js/node/url.js")),
     (PRELUDE, include_str!("js/prelude.js")),
 ];

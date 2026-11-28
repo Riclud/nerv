@@ -680,6 +680,16 @@ fn urls_parse_and_change_as_in_node() {
 }
 
 #[test]
+fn the_smaller_globals_behave_as_in_node() {
+    let output = run("globals.js");
+    let expected =
+        std::fs::read_to_string(script("globals.expected")).expect("the expected output");
+
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert_eq!(text(&output.stdout), expected);
+}
+
+#[test]
 fn an_unref_timer_fires_but_does_not_keep_the_program_alive() {
     let output = run_with_internals("timer-unref.js");
 

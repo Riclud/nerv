@@ -9,6 +9,7 @@ lazyGlobals("nerv:internal/performance", ["performance"])
 lazyGlobals("nerv:internal/web", [
   "AbortController",
   "AbortSignal",
+  "CustomEvent",
   "DOMException",
   "Event",
   "EventTarget",
@@ -27,3 +28,12 @@ lazyGlobals("node:buffer", ["Buffer"])
 lazyGlobals("nerv:internal/crypto", ["crypto"])
 
 lazyGlobals("nerv:internal/url", ["URL", "URLSearchParams"])
+
+lazyGlobals("nerv:internal/clone", ["structuredClone"])
+
+lazyGlobals("nerv:internal/navigator", ["navigator"])
+
+// Node's names: `global` for globalThis, and immediates as timers of no delay.
+globalThis.global = globalThis
+globalThis.setImmediate = (callback, ...args) => setTimeout(callback, 0, ...args)
+globalThis.clearImmediate = (id) => clearTimeout(id)
