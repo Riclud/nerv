@@ -5,8 +5,7 @@
 
 use rquickjs::module::{Declarations, Exports, ModuleDef};
 use rquickjs::object::{Accessor, Property};
-use rquickjs::promise::PromiseState;
-use rquickjs::{Ctx, Exception, Function, Object, Result, Value};
+use rquickjs::{Ctx, Function, Object, Result, Value};
 
 /// The engine module that exports `lazyGlobals`; the runtime's prelude imports it.
 pub const MODULE: &str = "nerv:internal/globals";
@@ -39,7 +38,7 @@ fn lazy_globals<'js>(ctx: Ctx<'js>, module: String, names: Vec<String>) -> Resul
             let name = name.clone();
 
             move |ctx: Ctx<'js>| -> Result<Value<'js>> {
-                let exports = load(&ctx, &module)?;
+                let exports = crate::script::import_sync(&ctx, &module)?;
 
                 define(&ctx, &exports, &names)?;
                 exports.get(&name)
@@ -57,43 +56,6 @@ fn lazy_globals<'js>(ctx: Ctx<'js>, module: String, names: Vec<String>) -> Resul
     }
 
     Ok(())
-}
-
-fn load<'js>(ctx: &Ctx<'js>, name: &str) -> Result<Object<'js>> {
-    // The module is reached through an import, never declared here: a script may have
-    // imported it already, and a second copy would have classes of its own, so
-    // `instanceof` would fail between the global and the import.
-    let reexport = format!("export * as namespace from {};", json_string(name));
-    let (module, promise) =
-        crate::modules::declare(ctx, &format!("nerv:lazy:{name}"), reexport, false)?.eval()?;
-
-    // A getter cannot wait: the module must finish evaluating right away.
-    if promise.state() != PromiseState::Resolved {
-        let message = format!("{name} must not use top-level await");
-
-        return Err(Exception::throw_internal(ctx, &message));
-    }
-
-    module.namespace()?.get("namespace")
-}
-
-/// A JS string literal for a module name.
-fn json_string(text: &str) -> String {
-    let mut quoted = String::from("\"");
-
-    for character in text.chars() {
-        match character {
-            '"' | '\\' => {
-                quoted.push('\\');
-                quoted.push(character);
-            }
-            _ => quoted.push(character),
-        }
-    }
-
-    quoted.push('"');
-
-    quoted
 }
 
 fn define<'js>(ctx: &Ctx<'js>, exports: &Object<'js>, names: &[String]) -> Result<()> {

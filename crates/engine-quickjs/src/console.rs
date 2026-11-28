@@ -4,7 +4,7 @@
 use std::rc::Rc;
 
 use nerv_engine::{Modules, Output, Stream};
-use rquickjs::function::Rest;
+use rquickjs::function::{Opt, Rest};
 use rquickjs::module::{Declarations, Exports, ModuleDef};
 use rquickjs::{Coerced, Ctx, Exception, Function, JsLifetime, Object, Result, Type, Value};
 
@@ -59,6 +59,7 @@ pub struct InspectModule;
 impl ModuleDef for InspectModule {
     fn declare(declarations: &Declarations) -> Result<()> {
         declarations.declare("inspect")?;
+        declarations.declare("format")?;
 
         Ok(())
     }
@@ -68,18 +69,52 @@ impl ModuleDef for InspectModule {
             "inspect",
             Function::new(ctx.clone(), inspect_export)?.with_name("inspect")?,
         )?;
+        exports.export(
+            "format",
+            Function::new(ctx.clone(), format_export)?.with_name("format")?,
+        )?;
 
         Ok(())
     }
 }
 
 /// A value as `console.log` shows it, except that a string is quoted, so it reads as a value.
-fn inspect_export<'js>(ctx: Ctx<'js>, value: Value<'js>) -> Result<String> {
+/// `{ depth }` goes deeper than 2 levels, or without end when it is `null` or `Infinity`.
+fn inspect_export<'js>(
+    ctx: Ctx<'js>,
+    value: Value<'js>,
+    options: Opt<Value<'js>>,
+) -> Result<String> {
     let data = ctx
         .userdata::<InspectUserData>()
         .ok_or_else(|| Exception::throw_internal(&ctx, "console is not installed"))?;
 
-    Ok(inspect(&value, DEFAULT_DEPTH, data.modules.as_ref()))
+    let depth = match options.0.as_ref().and_then(Value::as_object) {
+        Some(options) => depth_of(options.get("depth")?),
+        None => DEFAULT_DEPTH,
+    };
+
+    Ok(inspect(&value, depth, data.modules.as_ref()))
+}
+
+fn depth_of(depth: Value<'_>) -> usize {
+    if depth.is_null() {
+        return usize::MAX;
+    }
+
+    match depth.as_number() {
+        Some(number) if number >= 0.0 => number.min(usize::MAX as f64) as usize,
+        _ => DEFAULT_DEPTH,
+    }
+}
+
+/// What `console.log` would print for these arguments, as a string: Node's `util.format`.
+fn format_export<'js>(ctx: Ctx<'js>, args: Rest<Value<'js>>) -> Result<String> {
+    let data = ctx
+        .userdata::<InspectUserData>()
+        .ok_or_else(|| Exception::throw_internal(&ctx, "console is not installed"))?;
+
+    Ok(format_args(&args.0, data.modules.as_ref()))
 }
 
 /// How an uncaught exception reads: an error with its stack, anything else marked as thrown.
