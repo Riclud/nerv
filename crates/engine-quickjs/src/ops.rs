@@ -1,7 +1,10 @@
 //! `op(name, ...args)`: the one door from JS into the runtime. It returns a promise and
 //! remembers how to settle it; the runtime does the work elsewhere and answers later.
 //! `opSync(name, ...args)` is the same door for calls that are instant: it returns the
-//! value, or throws the same kind of error a rejected op carries.
+//! value, or throws the same kind of error a rejected op carries. `cancellableOp(name, ...args)`
+//! starts an op like `op` and returns `{ promise, cancel }`: `cancel()` makes the runtime drop
+//! the work and leaves the promise pending for good, so the caller settles whatever waits on
+//! it. The op id stays inside; JS only ever holds the function that can cancel that one op.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -67,6 +70,7 @@ pub struct OpsModule;
 impl ModuleDef for OpsModule {
     fn declare(declarations: &Declarations) -> Result<()> {
         declarations.declare("op")?;
+        declarations.declare("cancellableOp")?;
         declarations.declare("opSync")?;
 
         Ok(())
@@ -74,6 +78,10 @@ impl ModuleDef for OpsModule {
 
     fn evaluate<'js>(ctx: &Ctx<'js>, exports: &Exports<'js>) -> Result<()> {
         exports.export("op", Function::new(ctx.clone(), call_op)?.with_name("op")?)?;
+        exports.export(
+            "cancellableOp",
+            Function::new(ctx.clone(), call_cancellable)?.with_name("cancellableOp")?,
+        )?;
         exports.export(
             "opSync",
             Function::new(ctx.clone(), call_sync)?.with_name("opSync")?,
@@ -84,21 +92,39 @@ impl ModuleDef for OpsModule {
 }
 
 fn call_op<'js>(ctx: Ctx<'js>, args: Rest<Value<'js>>) -> Result<Promise<'js>> {
-    let mut args = args.0.into_iter();
+    start_op(&ctx, args.0).map(|(promise, _)| promise)
+}
+
+fn call_cancellable<'js>(ctx: Ctx<'js>, args: Rest<Value<'js>>) -> Result<Object<'js>> {
+    let (promise, id) = start_op(&ctx, args.0)?;
+    let cancel = move |ctx: Ctx<'_>| cancel_op(&ctx, id);
+    let started = Object::new(ctx.clone())?;
+
+    started.set("promise", promise)?;
+    started.set(
+        "cancel",
+        Function::new(ctx.clone(), cancel)?.with_name("cancel")?,
+    )?;
+
+    Ok(started)
+}
+
+fn start_op<'js>(ctx: &Ctx<'js>, args: Vec<Value<'js>>) -> Result<(Promise<'js>, u64)> {
+    let mut args = args.into_iter();
 
     let Some(name) = args.next().and_then(|name| name.as_string().cloned()) else {
-        return Err(Exception::throw_type(&ctx, "op needs a name"));
+        return Err(Exception::throw_type(ctx, "op needs a name"));
     };
 
     let name = name.to_string()?;
     let args = args
-        .map(|arg| to_op_value(&ctx, arg, 0))
+        .map(|arg| to_op_value(ctx, arg, 0))
         .collect::<Result<Vec<_>>>()?;
-    let (promise, resolve, reject) = Promise::new(&ctx)?;
+    let (promise, resolve, reject) = Promise::new(ctx)?;
 
     let data = ctx
         .userdata::<OpsUserData>()
-        .ok_or_else(|| Exception::throw_internal(&ctx, "ops are not installed"))?;
+        .ok_or_else(|| Exception::throw_internal(ctx, "ops are not installed"))?;
 
     let id = {
         let mut ops = data.ops.borrow_mut();
@@ -107,8 +133,8 @@ fn call_op<'js>(ctx: Ctx<'js>, args: Rest<Value<'js>>) -> Result<Promise<'js>> {
 
         let id = ops.next_id;
         let pending = Pending {
-            resolve: Persistent::save(&ctx, resolve),
-            reject: Persistent::save(&ctx, reject),
+            resolve: Persistent::save(ctx, resolve),
+            reject: Persistent::save(ctx, reject),
         };
 
         ops.pending.insert(id, pending);
@@ -118,7 +144,23 @@ fn call_op<'js>(ctx: Ctx<'js>, args: Rest<Value<'js>>) -> Result<Promise<'js>> {
 
     data.scheduler.start_op(OpCall { id, name, args });
 
-    Ok(promise)
+    Ok((promise, id))
+}
+
+/// Forgets how to settle the promise and tells the runtime to drop the work. Nothing
+/// happens when the op already finished.
+fn cancel_op(ctx: &Ctx<'_>, id: u64) -> Result<()> {
+    let data = ctx
+        .userdata::<OpsUserData>()
+        .ok_or_else(|| Exception::throw_internal(ctx, "ops are not installed"))?;
+
+    let pending = data.ops.borrow_mut().pending.remove(&id);
+
+    if pending.is_some() {
+        data.scheduler.cancel_op(id);
+    }
+
+    Ok(())
 }
 
 fn call_sync<'js>(ctx: Ctx<'js>, args: Rest<Value<'js>>) -> Result<Value<'js>> {
@@ -378,6 +420,8 @@ mod tests {
         fn start_op(&self, call: OpCall) {
             self.0.borrow_mut().push(call);
         }
+
+        fn cancel_op(&self, _id: u64) {}
     }
 
     #[test]

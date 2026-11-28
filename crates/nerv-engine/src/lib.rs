@@ -128,6 +128,13 @@ pub trait Scheduler {
     /// Starts an op and returns at once; its result comes back through
     /// `Engine::complete_ops`.
     fn start_op(&self, call: OpCall);
+
+    /// Gives up on an op that has not been answered: the work is dropped where it can be
+    /// (a request stops, a read that waits is forgotten; a thread already busy on a file
+    /// finishes it), and the op never produces a `Completion`, even if one was just about to
+    /// arrive. It is how `fetch` honours an `AbortSignal`. An unknown or finished `id` is
+    /// ignored.
+    fn cancel_op(&self, id: u64);
 }
 
 /// Instant runtime calls: `opSync(name, ...args)` in JS. It is a trait of its own because

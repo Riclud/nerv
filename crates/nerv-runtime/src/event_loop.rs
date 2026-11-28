@@ -4,10 +4,12 @@
 //! settled in one batch, and every callback is followed by the microtasks it queued (the
 //! engine does that).
 
-use std::cell::{Cell, OnceCell, RefCell};
+use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeSet, HashMap};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
+
+use tokio::task::AbortHandle;
 
 use nerv_engine::{Completion, Engine, OpCall, OpError, Scheduler, ScriptError, Stop};
 
@@ -45,7 +47,9 @@ pub struct EventLoop {
     timers: RefCell<Timers>,
     // Made on the first op, so a script without IO starts no threads.
     tokio: OnceCell<tokio::runtime::Runtime>,
-    pending_ops: Cell<usize>,
+    // Every op that has not been answered yet. The handle stops its task; an op that failed
+    // before it started has none.
+    pending: RefCell<HashMap<u64, Option<AbortHandle>>>,
     done: Sender<Completion>,
     finished: Receiver<Completion>,
     // Results known at once (a wrong op name) skip Tokio but still arrive as completions.
@@ -59,7 +63,7 @@ impl Default for EventLoop {
         Self {
             timers: RefCell::default(),
             tokio: OnceCell::new(),
-            pending_ops: Cell::new(0),
+            pending: RefCell::default(),
             done,
             finished,
             ready: RefCell::default(),
@@ -118,11 +122,10 @@ impl Scheduler for EventLoop {
     fn start_op(&self, call: OpCall) {
         let OpCall { id, name, args } = call;
 
-        self.pending_ops.set(self.pending_ops.get() + 1);
-
         let future = match ops::start(&name, args) {
             Ok(future) => future,
             Err(error) => {
+                self.pending.borrow_mut().insert(id, None);
                 self.ready.borrow_mut().push(Completion {
                     id,
                     result: Err(error),
@@ -134,9 +137,15 @@ impl Scheduler for EventLoop {
 
         let done = self.done.clone();
 
-        self.tokio().spawn(async move {
+        let task = self.tokio().spawn(async move {
+            let inner = tokio::spawn(future);
+
+            // Cancelling this task drops the guard, and the op with it: a task that is
+            // only dropped would carry on in the background.
+            let _guard = StopOnDrop(inner.abort_handle());
+
             // A panicking op must still answer, or its promise would wait for ever.
-            let result = tokio::spawn(future).await.unwrap_or_else(|error| {
+            let result = inner.await.unwrap_or_else(|error| {
                 Err(OpError::new(
                     "EIO",
                     format!("EIO: op {name} failed: {error}"),
@@ -146,6 +155,30 @@ impl Scheduler for EventLoop {
             // The loop is gone only when the program has ended; nobody waits for the result.
             let _ = done.send(Completion { id, result });
         });
+
+        self.pending
+            .borrow_mut()
+            .insert(id, Some(task.abort_handle()));
+    }
+
+    fn cancel_op(&self, id: u64) {
+        let Some(task) = self.pending.borrow_mut().remove(&id) else {
+            return;
+        };
+
+        match task {
+            Some(task) => task.abort(),
+            None => self.ready.borrow_mut().retain(|ready| ready.id != id),
+        }
+    }
+}
+
+/// Stops a Tokio task when dropped.
+struct StopOnDrop(AbortHandle);
+
+impl Drop for StopOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
     }
 }
 
@@ -166,15 +199,13 @@ impl EventLoop {
 
             let next = self.next_deadline();
 
-            if self.timers.borrow().refed == 0 && self.pending_ops.get() == 0 {
+            if self.timers.borrow().refed == 0 && self.pending.borrow().is_empty() {
                 break;
             }
 
-            let completions = self.wait(next);
+            let completions = self.answered(self.wait(next));
 
             if !completions.is_empty() {
-                self.pending_ops
-                    .set(self.pending_ops.get() - completions.len());
                 engine.complete_ops(completions)?;
                 check(engine, &mut main_done)?;
             }
@@ -254,19 +285,30 @@ impl EventLoop {
         let mut completions = std::mem::take(&mut *self.ready.borrow_mut());
 
         if completions.is_empty()
-            && self.pending_ops.get() > 0
+            && !self.pending.borrow().is_empty()
             && let Some(first) = self.receive(deadline)
         {
             completions.push(first);
         }
 
-        if completions.is_empty() && self.pending_ops.get() == 0 {
+        if completions.is_empty() && self.pending.borrow().is_empty() {
             sleep_until(deadline);
         }
 
         completions.extend(self.finished.try_iter());
 
         completions
+    }
+
+    /// The completions of ops that are still wanted, which stop being pending here. One that
+    /// was cancelled after its result had been sent is dropped.
+    fn answered(&self, completions: Vec<Completion>) -> Vec<Completion> {
+        let mut pending = self.pending.borrow_mut();
+
+        completions
+            .into_iter()
+            .filter(|completion| pending.remove(&completion.id).is_some())
+            .collect()
     }
 
     fn receive(&self, deadline: Option<Instant>) -> Option<Completion> {

@@ -688,6 +688,17 @@ true
 }
 
 #[test]
+fn a_cancelled_op_is_forgotten_and_the_loop_still_ends() {
+    let output = run("op-cancel.js");
+
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert_eq!(
+        text(&output.stdout),
+        "\"pending\"\ntrue\ntrue\n1\n\"pending\"\ntrue\n[true,false]\n\"function\"\n"
+    );
+}
+
+#[test]
 fn text_is_encoded_and_decoded_as_utf8() {
     let output = run("text.js");
 
