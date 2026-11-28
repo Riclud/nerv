@@ -361,6 +361,28 @@ fn an_unref_timer_fires_but_does_not_keep_the_program_alive() {
     );
 }
 
+// abort.expected is what Node 26 prints for the same script.
+#[test]
+fn abort_signals_and_events_behave_like_node() {
+    let output = run("abort.js");
+    let expected = std::fs::read_to_string(script("abort.expected")).expect("the expected output");
+
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert_eq!(text(&output.stdout), expected);
+}
+
+#[test]
+fn a_listener_that_throws_reaches_the_uncaught_handler_after_the_others_ran() {
+    let output = run("listener-throws.js");
+
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(
+        text(&output.stdout),
+        "the next listener still runs\ndispatched true\n"
+    );
+    assert!(text(&output.stderr).contains("Error: listener failed"));
+}
+
 #[test]
 fn performance_counts_milliseconds_from_the_start() {
     let output = run("performance.js");

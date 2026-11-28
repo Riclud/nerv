@@ -4,3 +4,12 @@ import { lazyGlobals } from "nerv:internal/globals"
 lazyGlobals("nerv:internal/fetch", ["fetch", "Headers", "Response"])
 
 lazyGlobals("nerv:internal/performance", ["performance"])
+
+// Events and cancelling are compiled together on the first use of any of them.
+lazyGlobals("nerv:internal/web", [
+  "AbortController",
+  "AbortSignal",
+  "DOMException",
+  "Event",
+  "EventTarget",
+])

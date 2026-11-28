@@ -53,6 +53,27 @@ A global. `performance.now()` is a monotonic clock in milliseconds with the frac
 millisecond, counted from the start of the runtime; `performance.timeOrigin` is that start
 on the wall clock, in milliseconds since 1970. Marks, measures and observers are not there.
 
+### `AbortController`, `AbortSignal`
+
+Globals, with `Event`, `EventTarget` and `DOMException`; they are compiled on the first use of
+any of them. They follow Node: the default reason of an abort is a `DOMException` named
+`AbortError`, `AbortSignal.timeout(ms)` aborts with one named `TimeoutError`, and
+`AbortSignal.abort(reason)`, `AbortSignal.any(signals)`, `signal.throwIfAborted()`,
+`signal.onabort` and `addEventListener("abort", ..., { once, signal })` are there.
+
+```ts
+const controller = new AbortController()
+
+controller.signal.addEventListener("abort", () => console.log(controller.signal.reason.name))
+controller.abort() // AbortError
+```
+
+Like Node's, the timer of `AbortSignal.timeout` does not keep the program alive: a script
+that only waits on a timeout signal ends at once. A listener that throws does not stop the
+other listeners; its error is thrown from a timer, so it ends the program like any other
+uncaught error. `EventTarget` has no capture phase or bubbling, and `Event` has none of the
+subclasses (`CustomEvent` and the rest).
+
 ### `nerv:process`
 
 ```ts
