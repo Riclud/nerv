@@ -8,6 +8,7 @@ mod files;
 mod http;
 mod intl;
 mod modules;
+mod net_info;
 mod ops;
 mod packages;
 mod resources;

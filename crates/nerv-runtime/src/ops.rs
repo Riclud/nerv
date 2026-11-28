@@ -414,6 +414,11 @@ impl SyncOps for Host {
             "crypto.hashUpdate" => self.hashes.update(args.id(0)?, &args.text_or_bytes(1)?),
             "crypto.hashFinish" => self.hashes.finish(args.id(0)?),
             "crypto.hashDrop" => Ok(self.hashes.drop_hash(args.id(0)?)),
+            "os.networkInterfaces" => crate::net_info::network_interfaces(),
+            "os.hostname" => Ok(Value::String(
+                std::fs::read_to_string("/proc/sys/kernel/hostname")
+                    .map_or_else(|_| "localhost".to_string(), |name| name.trim().to_string()),
+            )),
             "os.parallelism" => Ok(Value::Number(
                 std::thread::available_parallelism().map_or(1, usize::from) as f64,
             )),

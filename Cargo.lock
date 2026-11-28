@@ -825,6 +825,7 @@ dependencies = [
  "hyper-util",
  "icu_collator",
  "icu_locale_core",
+ "libc",
  "nerv-engine",
  "oxc",
  "oxc_sourcemap",

@@ -92,3 +92,8 @@ emitter.off("y", removed)
 show(emitter.listenerCount("y"), emitter.removeAllListeners().eventNames(), EventEmitter.defaultMaxListeners)
 
 show(os.EOL, os.platform() === process.platform, typeof os.homedir(), os.tmpdir().endsWith("/"), os.endianness(), os.availableParallelism() > 0)
+
+// The loopback interface reads the same on every Linux machine; the others are this one's.
+const loopback = os.networkInterfaces().lo ?? []
+
+show(loopback.find((entry) => entry.family === "IPv4"), typeof os.hostname())

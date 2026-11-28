@@ -19,8 +19,12 @@ export const tmpdir = () => (env.TMPDIR ?? env.TMP ?? env.TEMP ?? "/tmp").replac
 
 export const endianness = () => "LE"
 
+export const networkInterfaces = () => opSync("os.networkInterfaces")
+
+export const hostname = () => opSync("os.hostname")
+
 export const availableParallelism = () => opSync("os.parallelism")
 
 export const devNull = system === "win32" ? "\\\\.\\nul" : "/dev/null"
 
-export default { EOL, platform, arch, type, homedir, tmpdir, endianness, availableParallelism, devNull }
+export default { EOL, platform, arch, type, homedir, tmpdir, endianness, availableParallelism, devNull, networkInterfaces, hostname }
