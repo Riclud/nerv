@@ -6,6 +6,7 @@
 
 use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
@@ -51,7 +52,7 @@ impl Timers {
 pub struct EventLoop {
     timers: RefCell<Timers>,
     // Made on the first op, so a script without IO starts no threads.
-    tokio: OnceCell<tokio::runtime::Runtime>,
+    io: Io,
     // Every op that has not been answered yet. The handle stops its task; an op that failed
     // before it started has none.
     pending: RefCell<HashMap<u64, Option<AbortHandle>>>,
@@ -73,7 +74,7 @@ impl Default for EventLoop {
 
         Self {
             timers: RefCell::default(),
-            tokio: OnceCell::new(),
+            io: Io::default(),
             pending: RefCell::default(),
             background: RefCell::default(),
             done,
@@ -87,11 +88,7 @@ impl Default for EventLoop {
 
 impl Drop for EventLoop {
     fn drop(&mut self) {
-        // Dropping the runtime would wait for the blocking threads, so an exit in the
-        // middle of hashing a big file would wait for the hash; they are left to finish.
-        if let Some(tokio) = self.tokio.take() {
-            tokio.shutdown_background();
-        }
+        self.io.shut_down();
     }
 }
 
@@ -155,7 +152,7 @@ impl Scheduler for EventLoop {
 
         let done = self.done.clone();
 
-        let task = self.tokio().spawn(async move {
+        let task = self.io.handle().spawn(async move {
             // A panicking op must still answer, or its promise would wait for ever.
             let result = AssertUnwindSafe(future)
                 .catch_unwind()
@@ -204,6 +201,11 @@ impl EventLoop {
         self.stop
             .get()
             .is_some_and(|stop| stop.load(std::sync::atomic::Ordering::Relaxed))
+    }
+
+    /// The IO threads, for the host's sync calls that must register with them at once.
+    pub fn io(&self) -> Io {
+        self.io.clone()
     }
 
     pub fn resources(&self) -> Arc<Resources> {
@@ -376,26 +378,6 @@ impl EventLoop {
         self.finished.recv_timeout(timeout).ok()
     }
 
-    fn tokio(&self) -> &tokio::runtime::Runtime {
-        self.tokio.get_or_init(|| {
-            let mut builder = tokio::runtime::Builder::new_multi_thread();
-
-            // The IO threads only wait on sockets and hand work on; with one per core they
-            // take the CPU from the JS thread, which does the real work. Heavy ops go to
-            // the blocking pool, which has its own threads.
-            if std::env::var_os("TOKIO_WORKER_THREADS").is_none() {
-                builder.worker_threads(IO_THREADS);
-            }
-
-            builder
-                .enable_all()
-                .thread_name("nerv-io")
-                .build()
-                // Without threads there is no IO at all; nothing sensible can go on.
-                .expect("the IO threads start")
-        })
-    }
-
     fn next_deadline(&self) -> Option<Instant> {
         self.timers
             .borrow()
@@ -403,6 +385,47 @@ impl EventLoop {
             .first()
             .map(|(deadline, _)| *deadline)
     }
+}
+
+/// The IO threads, started on first use. The host's sync calls share them: a signal handler,
+/// say, must be in place before the call returns, as in Node.
+#[derive(Clone, Default)]
+pub struct Io(Rc<RefCell<Option<tokio::runtime::Runtime>>>);
+
+impl Io {
+    pub fn handle(&self) -> tokio::runtime::Handle {
+        self.0
+            .borrow_mut()
+            .get_or_insert_with(start_io)
+            .handle()
+            .clone()
+    }
+
+    /// Dropping the runtime would wait for the blocking threads, so an exit in the middle
+    /// of hashing a big file would wait for the hash; they are left to finish.
+    fn shut_down(&self) {
+        if let Some(runtime) = self.0.borrow_mut().take() {
+            runtime.shutdown_background();
+        }
+    }
+}
+
+fn start_io() -> tokio::runtime::Runtime {
+    let mut builder = tokio::runtime::Builder::new_multi_thread();
+
+    // The IO threads only wait on sockets and hand work on; with one per core they take the
+    // CPU from the JS thread, which does the real work. Heavy ops go to the blocking pool,
+    // which has its own threads.
+    if std::env::var_os("TOKIO_WORKER_THREADS").is_none() {
+        builder.worker_threads(IO_THREADS);
+    }
+
+    builder
+        .enable_all()
+        .thread_name("nerv-io")
+        .build()
+        // Without threads there is no IO at all; nothing sensible can go on.
+        .expect("the IO threads start")
 }
 
 // Measured on a 4-core machine serving HTTP: 2 threads gave 25% more requests than 8.

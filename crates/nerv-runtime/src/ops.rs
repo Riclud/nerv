@@ -50,7 +50,6 @@ pub fn start(
             Box::pin(crate::http::serve(resources, id, max_body as u64))
         }
         "http.gone" => Box::pin(crate::http::gone(resources, args.id(0)?)),
-        "process.signalOpen" => Box::pin(crate::signals::open(resources, args.number(0)? as i32)),
         "process.signalNext" => Box::pin(crate::signals::next(resources, args.id(0)?)),
         "fs.watchNext" => Box::pin(crate::watch::next(resources, args.id(0)?)),
         "http.next" => Box::pin(crate::http::next(resources, args.id(0)?)),
@@ -167,6 +166,7 @@ pub struct Host {
     collators: crate::intl::Collators,
     // The loop's resources, for the sync calls that make one (a server's port).
     resources: std::cell::OnceCell<Arc<crate::resources::Resources>>,
+    io: std::cell::OnceCell<crate::event_loop::Io>,
     // In a worker: the way back to the parent, and the id of the parent's messages.
     parent: Option<std::sync::Mutex<tokio::sync::mpsc::UnboundedSender<crate::worker::Envelope>>>,
     inbox: std::cell::Cell<Option<u64>>,
@@ -211,6 +211,7 @@ impl Host {
             parent: None,
             inbox: std::cell::Cell::new(None),
             resources: std::cell::OnceCell::new(),
+            io: std::cell::OnceCell::new(),
         })
     }
 
@@ -236,6 +237,7 @@ impl Host {
     /// Lets the sync calls reach the event loop's resources.
     pub fn attach(&self, event_loop: &crate::EventLoop) {
         let _ = self.resources.set(event_loop.resources());
+        let _ = self.io.set(event_loop.io());
     }
 
     fn loop_resources(&self) -> Result<&crate::resources::Resources, OpError> {
@@ -359,6 +361,14 @@ impl SyncOps for Host {
                     .map(|()| Value::Undefined)
             }
             "process.signal" => signal_process(args.id(0)?, args.count(1)?),
+            "process.signalOpen" => {
+                let io = self
+                    .io
+                    .get()
+                    .ok_or_else(|| OpError::new("ENOSYS", "ENOSYS: the host has no event loop"))?;
+
+                crate::signals::open(self.loop_resources()?, &io.handle(), args.number(0)? as i32)
+            }
             "http.bind" => {
                 crate::http::bind(self.loop_resources()?, &args.string(0)?, args.port(1)?)
             }

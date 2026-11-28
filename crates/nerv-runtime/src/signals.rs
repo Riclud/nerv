@@ -8,8 +8,14 @@ use tokio::signal::unix::{SignalKind, signal};
 
 use crate::resources::{Resource, Resources};
 
-/// Starts listening for `number`. It must run on Tokio, which the signal handler registers with.
-pub async fn open(resources: Arc<Resources>, number: i32) -> Result<Value, OpError> {
+/// Starts listening for `number`, at once: a signal sent right after `process.on` must find
+/// the handler in place, or it ends the program. The handler registers with Tokio's IO.
+pub fn open(
+    resources: &Resources,
+    io: &tokio::runtime::Handle,
+    number: i32,
+) -> Result<Value, OpError> {
+    let _entered = io.enter();
     let listening = signal(SignalKind::from_raw(number))
         .map_err(|error| crate::ops::io_error(error, "listen for the signal", number))?;
 

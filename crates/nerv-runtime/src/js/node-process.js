@@ -177,20 +177,16 @@ const watchSignal = (name) => {
 
   const state = { id: null, closed: false, cancel: null }
 
+  try {
+    state.id = opSync("process.signalOpen", SIGNALS[name])
+  } catch {
+    // A signal that cannot be caught (SIGKILL) never arrives; Node throws on `on`, nerv ignores it.
+    return
+  }
+
   signals.set(name, state)
 
   void (async () => {
-    try {
-      state.id = await op("process.signalOpen", SIGNALS[name])
-    } catch {
-      // A signal that cannot be caught (SIGKILL) never arrives; Node throws on `on`, nerv ignores it.
-      signals.delete(name)
-
-      return
-    }
-
-    if (state.closed) return void op("res.close", state.id)
-
     while (!state.closed) {
       const waiting = cancellableOp("process.signalNext", state.id)
 
