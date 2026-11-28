@@ -951,6 +951,33 @@ fn forms_and_clones_behave_as_in_node() {
 }
 
 #[test]
+fn standard_input_is_read_in_pieces() {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_nerv"))
+        .args(["run", script("stdin.js").to_str().unwrap()])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("nerv starts");
+
+    let mut input = String::from("héllo wörld ");
+
+    input.push_str(&"x".repeat(200_000));
+    input.push_str("end");
+
+    let mut stdin = child.stdin.take().expect("stdin is piped");
+
+    // Written from its own thread, so nerv's output cannot fill up while we still write.
+    let writer = std::thread::spawn(move || stdin.write_all(input.as_bytes()));
+    let output = child.wait_with_output().expect("nerv ends");
+
+    writer.join().unwrap().expect("the input is written");
+
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert_eq!(text(&output.stdout), "200017 \"héllo wörld \" true\n");
+}
+
+#[test]
 fn an_unref_timer_fires_but_does_not_keep_the_program_alive() {
     let output = run_with_internals("timer-unref.js");
 

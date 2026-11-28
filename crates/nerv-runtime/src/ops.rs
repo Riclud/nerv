@@ -58,6 +58,12 @@ pub fn start(
             args.number(1)?,
             args.pairs(2)?,
         )),
+        // tokio's stdin reads on a blocking thread, so a script waiting for input blocks nothing.
+        "process.stdin" => Box::pin(async move {
+            Ok(Value::Number(
+                resources.add(Resource::Stdin(tokio::io::stdin())) as f64,
+            ))
+        }),
         "worker.start" => {
             let path = args.path(0)?;
 

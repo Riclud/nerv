@@ -1,4 +1,4 @@
-import { args, cwd, env, execPath, exit, scriptPath, stderr, stdout } from "nerv:process"
+import { args, cwd, env, execPath, exit, scriptPath, stderr, stdin, stdout } from "nerv:process"
 import { opSync } from "nerv:internal/ops"
 
 // The global `process` of Node, for packages that read it (`process.env.NODE_ENV` above
@@ -68,6 +68,15 @@ export const process = {
   nextTick: (callback, ...rest) => queueMicrotask(() => callback(...rest)),
   kill: (pid, signal = "SIGTERM") => opSync("process.signal", pid, typeof signal === "number" ? signal : SIGNALS[signal] ?? 15),
   hrtime,
+  // Read with `for await`; Node's event style (`on("data")`) is not here.
+  stdin: {
+    fd: 0,
+    isTTY: stdin.isTerminal,
+    [Symbol.asyncIterator]: () => stdin[Symbol.asyncIterator](),
+    setEncoding() {
+      return this
+    },
+  },
   stdout: nodeStream(stdout, 1),
   stderr: nodeStream(stderr, 2),
   [Symbol.toStringTag]: "process",

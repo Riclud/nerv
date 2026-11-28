@@ -32,6 +32,8 @@ pub enum Resource {
     ChildIn(tokio::process::ChildStdin),
     ChildOut(tokio::process::ChildStdout),
     ChildErr(tokio::process::ChildStderr),
+    /// The program's own standard input.
+    Stdin(tokio::io::Stdin),
     /// The way back for a reply; taken once it is sent.
     Reply(Option<tokio::sync::oneshot::Sender<hyper::Response<crate::http::ReplyBody>>>),
 }
@@ -259,6 +261,7 @@ impl Resources {
         match &mut *resource {
             Resource::File(file) => read_some(file, size, "the file").await,
             Resource::ChildOut(pipe) => read_some(pipe, size, "the output").await,
+            Resource::Stdin(stdin) => read_some(stdin, size, "standard input").await,
             Resource::ChildErr(pipe) => read_some(pipe, size, "the error output").await,
             other => piece(other).await,
         }
@@ -272,6 +275,7 @@ impl Resources {
         match &mut *resource {
             Resource::File(file) => read_rest(file, "the file").await,
             Resource::ChildOut(pipe) => read_rest(pipe, "the output").await,
+            Resource::Stdin(stdin) => read_rest(stdin, "standard input").await,
             Resource::ChildErr(pipe) => read_rest(pipe, "the error output").await,
             other => {
                 let mut bytes = Vec::new();

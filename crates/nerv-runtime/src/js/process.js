@@ -151,3 +151,48 @@ export const spawnSync = (command, args = [], options = {}) => {
 
   return opSync("process.spawnSync", String(command), args.map(String), optionsOf(rest), bytes ?? null)
 }
+
+let input = null
+
+/**
+ * The program's standard input as a stream of Uint8Arrays, opened on first use. It is one
+ * stream for the whole program: read it once, or take `text()` of all of it.
+ */
+export const stdin = {
+  get stream() {
+    input ??= new ReadableStream(
+      {
+        async pull(controller) {
+          this.id ??= await op("process.stdin")
+
+          const piece = await op("res.read", this.id, CHUNK)
+
+          if (piece === null) {
+            controller.close()
+
+            return
+          }
+
+          controller.enqueue(piece)
+        },
+      },
+      { highWaterMark: 0 },
+    )
+
+    return input
+  },
+  async text() {
+    return new TextDecoder().decode(await this.bytes())
+  },
+  async bytes() {
+    const pieces = []
+
+    for await (const piece of this.stream) pieces.push(piece)
+
+    return new Uint8Array(await new Blob(pieces).arrayBuffer())
+  },
+  [Symbol.asyncIterator]() {
+    return this.stream[Symbol.asyncIterator]()
+  },
+  isTerminal: opSync("process.terminals")[0],
+}

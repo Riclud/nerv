@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto"
 import { Buffer } from "node:buffer"
 import * as files from "nerv:fs"
-import { args, env, execPath, scriptPath, spawn as spawnProgram, spawnSync as spawnProgramSync } from "nerv:process"
+import { args, env, execPath, scriptPath, spawn as spawnProgram, spawnSync as spawnProgramSync, stdin } from "nerv:process"
 import { opSync } from "nerv:internal/ops"
 
 // The part of Bun's global that code written for Bun reaches for, on nerv's own modules:
@@ -273,6 +273,13 @@ export const Bun = {
   CryptoHasher,
   spawn,
   spawnSync,
+  // Bun.stdin is a BunFile of the input; text, bytes, json and stream cover what is read.
+  stdin: {
+    text: () => stdin.text(),
+    bytes: () => stdin.bytes(),
+    json: async () => JSON.parse(await stdin.text()),
+    stream: () => stdin.stream,
+  },
   sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms instanceof Date ? ms - Date.now() : ms)),
   nanoseconds: () => Math.round(performance.now() * 1e6),
 }
