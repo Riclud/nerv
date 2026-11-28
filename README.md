@@ -49,8 +49,10 @@ is checked against Node 26: the test prints the same thing on both.
 - `buffer`: `Buffer` (also a global) with utf8, hex, base64, base64url, latin1, ascii and
   utf16le, slices over the same memory, numbers read and written.
 - `fs` and `fs/promises`: the `*Sync` functions, the promises and the callbacks, with
-  `Stats` and `Dirent`. The `*Sync` ones block as in Node; `nerv:fs` never does. No
-  streams or watching yet.
+  `Stats` and `Dirent`. The `*Sync` ones block as in Node; `nerv:fs` never does.
+  `watch` (and `fs/promises` `watch`) runs on inotify, Linux only, with `recursive`; an open
+  watcher keeps the program alive until `close()`. `unref()` pauses delivery until `ref()`.
+  No streams yet.
 - `crypto`: `createHash` and `createHmac` (sha1, sha256, sha384, sha512; no md5),
   `hash`, `randomBytes`, `randomInt`, `randomUUID`, `timingSafeEqual`.
 - `url`: `URL`, `URLSearchParams`, `fileURLToPath`, `pathToFileURL`.
