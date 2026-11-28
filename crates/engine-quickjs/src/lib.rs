@@ -48,6 +48,9 @@ pub struct QuickJs {
     modules: Rc<dyn Modules>,
 }
 
+/// Puts `Name: message` in front of the frames of `error.stack`, as Node and Bun have it.
+const STACK: &str = include_str!("js/stack.js");
+
 impl QuickJs {
     pub fn new(embedding: Embedding) -> Result<Self, ScriptError> {
         let Embedding {
@@ -82,6 +85,7 @@ impl QuickJs {
         context.with(|ctx| {
             console::install(&ctx, output, modules.clone())
                 .and_then(|()| text::install(&ctx))
+                .and_then(|()| ctx.eval::<(), _>(STACK))
                 .and_then(|()| script::install(&ctx, modules.clone()))
                 .and_then(|()| timers::install(&ctx, timers.clone(), scheduler.clone()))
                 .and_then(|()| ops::install(&ctx, ops.clone(), scheduler, sync_ops))

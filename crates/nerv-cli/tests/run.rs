@@ -337,7 +337,7 @@ console.log(big.answer(21), String(big.answer), big.f3999(1))
 try {
   big.fail()
 } catch (error) {
-  console.log(error.stack.split("\n")[0].trim().replace(/^.*node_modules/, "…"))
+  console.log(error.stack.split("\n")[1].trim().replace(/^.*node_modules/, "…"))
 }
 "#;
 
@@ -402,7 +402,7 @@ for (const failure of failures) console.log(failure)
 try {
   await import("throws")
 } catch (error) {
-  console.log(error.message, error.stack.split("\n")[0].trim().replace(/^.*node_modules/, "…"))
+  console.log(error.message, error.stack.split("\n")[1].trim().replace(/^.*node_modules/, "…"))
 }
 "#;
     let files = [

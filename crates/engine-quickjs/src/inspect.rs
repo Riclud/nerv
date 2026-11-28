@@ -628,13 +628,24 @@ impl<'a, 'js> Inspector<'a, 'js> {
         Ok(base)
     }
 
-    // QuickJS keeps only the frames in `stack`; the name and message go on the first line.
+    // The stack begins with `name: message` as the error had it; the line is made here again,
+    // with the class shown, and the frames follow.
     // As in Node, an error whose name is not its class shows the class: `DOMException
     // [AbortError]: m`, or `ValidationError: m` for a subclass that kept the name `Error`.
     fn error_base(&self, error: &Object<'js>, constructor: Option<&str>) -> String {
         let name: String = error.get("name").unwrap_or_else(|_| "Error".to_string());
         let message: String = error.get("message").unwrap_or_default();
         let stack: String = error.get("stack").unwrap_or_default();
+        let own = match message.is_empty() {
+            true => name.clone(),
+            false => format!("{name}: {message}"),
+        };
+        let stack = match stack.strip_prefix(&own) {
+            Some(frames) if frames.is_empty() || frames.starts_with('\n') => {
+                frames.trim_start_matches('\n').to_string()
+            }
+            _ => stack,
+        };
         let named = match constructor {
             Some(class) if name.ends_with("Error") && class != name => {
                 match class.contains(&name) {
