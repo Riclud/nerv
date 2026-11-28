@@ -13,10 +13,31 @@ Object.defineProperty(AssertionError.prototype, "name", {
   configurable: true,
 })
 
+// A `describe` block: its name goes before its tests' names, and its hooks run around them.
+// The file itself is the outermost one.
+const scope = (name, parent) => {
+  return { name, parent, beforeEach: [], afterEach: [], beforeAll: [], afterAll: [], tests: 0, started: false, done: 0 }
+}
+
+let current = scope("", null)
+
+const chainOf = (inner) => {
+  const chain = []
+
+  for (let each = inner; each; each = each.parent) chain.unshift(each)
+
+  return chain
+}
+
 const register = (name, fn, flags) => {
   if (typeof fn !== "function") throw new TypeError(`test "${name}" needs a function`)
 
-  queue.push({ name: String(name), fn, ...flags })
+  const chain = chainOf(current)
+  const prefix = chain.map((each) => each.name).filter(Boolean)
+
+  for (const each of chain) each.tests += 1
+
+  queue.push({ name: [...prefix, String(name)].join(" > "), fn, chain, ...flags })
 }
 
 export const test = (name, fn) => register(name, fn, {})
@@ -26,14 +47,56 @@ test.skip = (name, fn) => register(name, fn, { skip: true })
 // Only the tests marked `only` run, in this file.
 test.only = (name, fn) => register(name, fn, { only: true })
 
+test.todo = (name) => register(name, () => {}, { skip: true })
+
+export const it = test
+
+/** Groups tests under a name; the hooks set inside apply to them only. */
+export const describe = (name, body) => {
+  const outer = current
+
+  current = scope(String(name), outer)
+
+  try {
+    body()
+  } finally {
+    current = outer
+  }
+}
+
+describe.skip = (name, body) => {
+  const before = queue.length
+
+  describe(name, body)
+
+  for (const entry of queue.slice(before)) entry.skip = true
+}
+
+const hook = (kind) => (fn) => {
+  if (typeof fn !== "function") throw new TypeError(`${kind} needs a function`)
+
+  current[kind].push(fn)
+}
+
+export const beforeEach = hook("beforeEach")
+
+export const afterEach = hook("afterEach")
+
+export const beforeAll = hook("beforeAll")
+
+export const afterAll = hook("afterAll")
+
 const show = (value) => inspect(value)
 
 const isObject = (value) => typeof value === "object" && value !== null
 
-const sameEntries = (left, right, seen) => {
-  const keys = Object.keys(left)
+// Keys whose value is undefined count as missing, as in Bun's and Jest's toEqual.
+const definedKeys = (value) => Object.keys(value).filter((key) => value[key] !== undefined)
 
-  if (keys.length !== Object.keys(right).length) return false
+const sameEntries = (left, right, seen) => {
+  const keys = definedKeys(left)
+
+  if (keys.length !== definedKeys(right).length) return false
 
   return keys.every((key) => {
     return Object.hasOwn(right, key) && equals(left[key], right[key], seen)
@@ -89,6 +152,40 @@ const equals = (left, right, seen = []) => {
   if (ArrayBuffer.isView(left) && left.length !== right.length) return false
 
   return sameEntries(left, right, path)
+}
+
+// `received` has at least what `expected` has: objects by their keys, arrays item by item.
+const matchesObject = (received, expected, seen) => {
+  if (!isObject(expected) || !isObject(received)) return equals(received, expected)
+
+  if (seen.some(([a, b]) => a === received && b === expected)) return true
+
+  const path = [...seen, [received, expected]]
+
+  if (Array.isArray(expected)) {
+    if (!Array.isArray(received) || received.length !== expected.length) return false
+
+    return expected.every((item, index) => matchesObject(received[index], item, path))
+  }
+
+  if (expected instanceof Date || expected instanceof RegExp || expected instanceof Map || expected instanceof Set) {
+    return equals(received, expected)
+  }
+
+  return Object.keys(expected).every((key) => key in received && matchesObject(received[key], expected[key], path))
+}
+
+// toStrictEqual also tells undefined keys from missing ones, and classes apart.
+const strictlyShaped = (left, right) => {
+  if (!isObject(left) || !isObject(right)) return true
+
+  if (Object.getPrototypeOf(left) !== Object.getPrototypeOf(right)) return false
+
+  const keys = Object.keys(left)
+
+  if (keys.length !== Object.keys(right).length) return false
+
+  return keys.every((key) => Object.hasOwn(right, key) && strictlyShaped(left[key], right[key]))
 }
 
 const attempt = (fn) => {
@@ -164,6 +261,52 @@ const matchers = {
 
     return { pass: received < expected, expected: `< ${show(expected)}`, received: show(received) }
   },
+
+  toBeGreaterThanOrEqual: (received, expected) => {
+    mustBe("a number", isNumeric, received)
+
+    return { pass: received >= expected, expected: `>= ${show(expected)}`, received: show(received) }
+  },
+
+  toBeLessThanOrEqual: (received, expected) => {
+    mustBe("a number", isNumeric, received)
+
+    return { pass: received <= expected, expected: `<= ${show(expected)}`, received: show(received) }
+  },
+
+  toBeDefined: (received) => ({ pass: received !== undefined, received: show(received) }),
+
+  toBeInstanceOf: (received, expected) => ({
+    pass: received instanceof expected,
+    expected: `an instance of ${expected?.name ?? show(expected)}`,
+    received: show(received),
+  }),
+
+  toHaveLength: (received, expected) => {
+    mustBe("something with a length", (v) => v !== null && v !== undefined && typeof v.length === "number", received)
+
+    return { pass: received.length === expected, expected: `length ${show(expected)}`, received: `length ${received.length}` }
+  },
+
+  toMatch: (received, expected) => {
+    mustBe("a string", (v) => typeof v === "string", received)
+
+    const pass = typeof expected === "string" ? received.includes(expected) : new RegExp(expected).test(received)
+
+    return { pass, expected: show(expected), received: show(received) }
+  },
+
+  toMatchObject: (received, expected) => ({
+    pass: matchesObject(received, expected, []),
+    expected: show(expected),
+    received: show(received),
+  }),
+
+  toStrictEqual: (received, expected) => ({
+    pass: equals(received, expected) && strictlyShaped(received, expected),
+    expected: show(expected),
+    received: show(received),
+  }),
 
   // A function is called; after `.rejects` the received value is the rejection itself.
   toThrow: (received, expected, state) => {
@@ -322,6 +465,51 @@ const onError = (error, origin) => {
   failRunning(new Uncaught(error, origin))
 }
 
+// The `beforeAll`s of the blocks this test opens, then every `beforeEach` from the outside
+// in, the test, and every `afterEach` from the inside out, which run even when it failed.
+const withHooks = (chain, fn) => async () => {
+  for (const each of chain) {
+    if (each.started) continue
+
+    each.started = true
+
+    for (const before of each.beforeAll) await before()
+  }
+
+  for (const each of chain) for (const before of each.beforeEach) await before()
+
+  let failure = null
+
+  try {
+    await fn()
+  } catch (error) {
+    failure = { error }
+  }
+
+  for (const each of [...chain].reverse()) {
+    for (const after of each.afterEach) {
+      try {
+        await after()
+      } catch (error) {
+        failure ??= { error }
+      }
+    }
+  }
+
+  if (failure) throw failure.error
+}
+
+// The `afterAll`s of the blocks whose last test this was.
+const closeBlocks = async (chain) => {
+  for (const each of [...chain].reverse()) {
+    each.done += 1
+
+    if (each.done !== each.tests || !each.started) continue
+
+    for (const after of each.afterAll) await after()
+  }
+}
+
 const runOne = async (name, fn) => {
   const started = Date.now()
 
@@ -351,15 +539,17 @@ export const runAll = async () => {
 
   onUncaught(onError)
 
-  for (const { name, fn, skip, only } of queue) {
+  for (const { name, fn, chain, skip, only } of queue) {
     if (skip || (onlyMarked && !only)) {
       console.log(`  - ${name} (skipped)`)
       opSync("test.end", "skipped")
+      await closeBlocks(chain)
 
       continue
     }
 
-    await runOne(name, fn)
+    await runOne(name, withHooks(chain, fn))
+    await closeBlocks(chain)
   }
 
   onUncaught()

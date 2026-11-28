@@ -108,9 +108,9 @@ impl Modules for FileModules {
             return Ok(name);
         }
 
-        // Code written for Bun imports its SQLite by Bun's name; nerv's has the same shape.
-        if specifier == "bun:sqlite" {
-            return Ok("nerv:sqlite".to_string());
+        // Code written for Bun imports these by Bun's names; nerv's have the same shape.
+        if let Some(name) = bun_builtin(specifier) {
+            return Ok(name.to_string());
         }
 
         if specifier.starts_with("node:") {
@@ -214,6 +214,15 @@ pub(crate) fn node_builtin(specifier: &str) -> Option<String> {
     );
 
     builtin(&name).map(|(name, _)| name.to_string())
+}
+
+/// nerv's module for one of Bun's: the same shape under nerv's name.
+pub(crate) fn bun_builtin(specifier: &str) -> Option<&'static str> {
+    match specifier {
+        "bun:sqlite" => Some("nerv:sqlite"),
+        "bun:test" => Some("nerv:test"),
+        _ => None,
+    }
 }
 
 /// Whether `specifier` names one of nerv's public modules (`nerv:fs`, not the internal ones).
