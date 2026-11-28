@@ -52,8 +52,10 @@ import { args, cwd, env, execPath, exit, scriptPath } from "nerv:process"
 
 `args` are the arguments after the script (`nerv run x.ts a b` gives `["a", "b"]`),
 `execPath` is the nerv binary and `scriptPath` the main file, both absolute. `env` is a
-snapshot of the environment taken on import. `exit(code = 0)` flushes what was printed and
-ends the process at once: pending timers, ops and the rest of the script are dropped.
+snapshot of the environment taken on import. `exit(code = 0)` stops the script at once:
+no `catch` or `finally` sees it, and pending timers, ops and microtasks are dropped. The
+runtime itself ends normally, so a host that runs scripts keeps running. Under `nerv test`,
+`exit` throws an `Error` instead and fails the test that called it.
 
 ### `nerv:hash`
 
@@ -88,8 +90,10 @@ test("reads later", async () => {
 declaration order. Matchers: `toBe`, `toEqual`, `toBeTruthy`, `toBeFalsy`, `toBeNull`,
 `toBeUndefined`, `toContain`, `toThrow`, `toBeGreaterThan`, `toBeLessThan`, all with `.not`,
 and `.resolves` / `.rejects` for promises. `toEqual` compares own enumerable string keys,
-so an `undefined` property is not the same as a missing one. A test that is still pending
-when nothing is left to wait for fails.
+so an `undefined` property is not the same as a missing one. An error thrown in a timer
+or a rejection nobody handled fails the test that is running when it surfaces, and the
+tests after it still run. A test that is still pending when nothing is left to wait for
+fails, and ends its file.
 
 ### `fetch`
 

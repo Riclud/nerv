@@ -35,7 +35,8 @@ fn run(file: &Path, args: Vec<String>) -> ExitCode {
     };
 
     match nerv_runtime::run_file(&mut engine, &event_loop, &host) {
-        Ok(()) => ExitCode::SUCCESS,
+        // The low 8 bits, as the system keeps them: exit(-1) is 255, as in Node.
+        Ok(code) => ExitCode::from((code & 0xff) as u8),
         Err(error) => fail(&error),
     }
 }

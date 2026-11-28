@@ -4,7 +4,7 @@
 use std::cell::RefCell;
 use std::fs::{FileTimes, Metadata};
 use std::future::Future;
-use std::io::{ErrorKind, Read, Write};
+use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::OnceLock;
@@ -59,6 +59,8 @@ pub struct Host {
     exec_path: PathBuf,
     script_path: PathBuf,
     tests: RefCell<TestProgress>,
+    // Under `nerv test`, `exit` throws: one test must not end the run of all of them.
+    testing: bool,
 }
 
 /// How far the tests of a file got, as `nerv:test` reported it. The runner keeps it here,
@@ -91,6 +93,15 @@ impl Host {
             exec_path,
             script_path,
             tests: RefCell::default(),
+            testing: false,
+        })
+    }
+
+    /// A host for a test file under `nerv test`.
+    pub fn for_tests(script: &Path) -> Result<Self, RunError> {
+        Ok(Self {
+            testing: true,
+            ..Self::new(script, Vec::new())?
         })
     }
 
@@ -132,6 +143,18 @@ impl Host {
         Ok(())
     }
 
+    /// Checks an `exit` before the engine stops the script with the code it gives back.
+    fn exit(&self, code: i32) -> Result<Value, OpError> {
+        if self.testing {
+            return Err(OpError {
+                code: None,
+                message: format!("exit({code}) was called in a test"),
+            });
+        }
+
+        Ok(Value::Number(code.into()))
+    }
+
     pub fn script_path(&self) -> &Path {
         &self.script_path
     }
@@ -154,7 +177,7 @@ impl SyncOps for Host {
                 Ok(Value::Undefined)
             }
             "test.end" => self.test_end(&args.string(0)?).map(|()| Value::Undefined),
-            "process.exit" => exit(args.exit_code(0)?),
+            "process.exit" => self.exit(args.exit_code(0)?),
             _ => Err(no_such_op(name)),
         }
     }
@@ -192,16 +215,6 @@ fn cwd() -> Result<Value, OpError> {
         std::env::current_dir().map_err(|error| io_error(error, "get", "the working directory"))?;
 
     Ok(path_value(&dir))
-}
-
-/// Ends the process at once, as Node's `process.exit`: timers, running ops and the rest of
-/// the script are dropped. Only what was printed is flushed.
-fn exit(code: i32) -> ! {
-    // Nowhere to report a failed flush to; the process is ending anyway.
-    let _ = std::io::stdout().flush();
-    let _ = std::io::stderr().flush();
-
-    std::process::exit(code)
 }
 
 fn no_such_op(name: &str) -> OpError {

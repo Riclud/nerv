@@ -37,6 +37,21 @@ impl fmt::Display for ScriptError {
 
 impl std::error::Error for ScriptError {}
 
+/// Why the program stops before the loop runs out of work.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Stop {
+    /// An uncaught exception nobody took, already rendered with its stack.
+    Error(ScriptError),
+    /// The script called `exit(code)`; none of it runs any more.
+    Exit(i32),
+}
+
+impl From<ScriptError> for Stop {
+    fn from(error: ScriptError) -> Self {
+        Self::Error(error)
+    }
+}
+
 /// Where modules come from. The runtime owns it, so finding, reading and compiling files
 /// (TypeScript included) stays out of the engine.
 pub trait Modules {
@@ -119,21 +134,26 @@ pub trait SyncOps {
 }
 
 /// What an engine has to give the runtime: the main module, then callbacks when the loop
-/// says so. Every call runs the microtasks it queued before returning.
+/// says so. Every call runs the microtasks it queued before returning, and stops with
+/// `Stop::Exit` once the script has called `exit`: after that no more of its code runs.
 pub trait Engine {
     /// Loads the module called `name` through `Modules` and starts it. A module with
     /// top-level await keeps running in later turns; see `main_result`.
-    fn run_main(&mut self, name: &str) -> Result<(), ScriptError>;
+    fn run_main(&mut self, name: &str) -> Result<(), Stop>;
 
     /// `None` while the main module still waits on a top-level await.
     fn main_result(&mut self) -> Option<Result<(), ScriptError>>;
 
-    fn fire_timer(&mut self, id: u64) -> Result<(), ScriptError>;
+    /// Calls the timer's callback. An exception it throws goes to the script's uncaught
+    /// handler when it set one, and otherwise stops the program.
+    fn fire_timer(&mut self, id: u64) -> Result<(), Stop>;
 
     /// Settles the promises of finished ops, all in one turn: settling only queues the
     /// reactions, so their order is the same as one by one.
-    fn complete_ops(&mut self, completions: Vec<Completion>) -> Result<(), ScriptError>;
+    fn complete_ops(&mut self, completions: Vec<Completion>) -> Result<(), Stop>;
 
-    /// A promise that was rejected and is still unhandled once the microtasks have run.
-    fn take_unhandled_rejection(&mut self) -> Option<ScriptError>;
+    /// Deals with the promises that were rejected and are still unhandled once the
+    /// microtasks have run: each goes to the uncaught handler, or the first one stops the
+    /// program.
+    fn check_rejections(&mut self) -> Result<(), Stop>;
 }

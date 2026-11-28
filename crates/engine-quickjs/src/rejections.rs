@@ -42,23 +42,13 @@ impl Rejections {
         self.unhandled.clear();
     }
 
-    /// The first unhandled rejection other than `except` (the main module's own promise,
-    /// which is reported as the module's error instead).
-    pub fn take<'js>(&mut self, ctx: &Ctx<'js>, except: Option<&Value<'js>>) -> Option<Value<'js>> {
-        let entries = std::mem::take(&mut self.unhandled);
-
-        let mut found = None;
-
-        for (promise, reason) in entries {
-            let promise = promise.restore(ctx).ok();
-
-            if found.is_some() || promise.as_ref() == except {
-                continue;
-            }
-
-            found = reason.restore(ctx).ok();
-        }
-
-        found
+    /// The reasons of the unhandled rejections, oldest first, other than `except` (the main
+    /// module's own promise, which is reported as the module's error instead).
+    pub fn take<'js>(&mut self, ctx: &Ctx<'js>, except: Option<&Value<'js>>) -> Vec<Value<'js>> {
+        std::mem::take(&mut self.unhandled)
+            .into_iter()
+            .filter(|(promise, _)| promise.clone().restore(ctx).ok().as_ref() != except)
+            .filter_map(|(_, reason)| reason.restore(ctx).ok())
+            .collect()
     }
 }

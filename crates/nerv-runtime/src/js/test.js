@@ -1,3 +1,4 @@
+import { onUncaught } from "nerv:internal/control"
 import { opSync } from "nerv:internal/ops"
 import { inspect } from "nerv:internal/inspect"
 
@@ -283,11 +284,72 @@ const describeFailure = (error) => {
     .join("\n")
 }
 
+// Rejects the running test. An error thrown in a timer or a rejection nobody handled belongs
+// to the test that is running when it surfaces, as in Bun and Jest.
+let failRunning
+
+const UNCAUGHT = { exception: "Uncaught", rejection: "Uncaught (in promise)" }
+
+class Uncaught {
+  constructor(error, origin) {
+    this.error = error
+    this.origin = origin
+  }
+}
+
+const describeOutcome = (outcome) => {
+  if (!(outcome instanceof Uncaught)) return describeFailure(outcome)
+
+  return `${UNCAUGHT[outcome.origin]} ${describeFailure(outcome.error)}`
+}
+
+// Settles when the test does, or when something uncaught fails it first. The test is called
+// here, not in a Promise executor, so its stack has no frame of the runner's own.
+const attemptTest = (fn) => {
+  const failed = new Promise((_, reject) => {
+    failRunning = reject
+  })
+
+  const run = async () => fn()
+
+  return Promise.race([run(), failed])
+}
+
+// Outside a test there is nothing to blame, so the error ends the file, as without a runner.
+const onError = (error, origin) => {
+  if (!failRunning) throw error
+
+  failRunning(new Uncaught(error, origin))
+}
+
+const runOne = async (name, fn) => {
+  const started = Date.now()
+
+  opSync("test.begin", name)
+
+  try {
+    await attemptTest(fn)
+  } catch (outcome) {
+    console.log(`  ✗ ${name}`)
+    console.log(indent(describeOutcome(outcome)))
+    opSync("test.end", "failed")
+
+    return
+  } finally {
+    failRunning = undefined
+  }
+
+  console.log(`  ✓ ${name} (${Date.now() - started}ms)`)
+  opSync("test.end", "passed")
+}
+
 // Runs the registered tests one after another; the test file's own module has finished
 // evaluating by then. The progress goes to the runtime through `test.begin` and `test.end`,
 // so it knows which test was running if the loop ends underneath it.
 export const runAll = async () => {
   const onlyMarked = queue.some((entry) => entry.only)
+
+  onUncaught(onError)
 
   for (const { name, fn, skip, only } of queue) {
     if (skip || (onlyMarked && !only)) {
@@ -297,21 +359,8 @@ export const runAll = async () => {
       continue
     }
 
-    const started = Date.now()
-
-    opSync("test.begin", name)
-
-    try {
-      await fn()
-    } catch (error) {
-      console.log(`  ✗ ${name}`)
-      console.log(indent(describeFailure(error)))
-      opSync("test.end", "failed")
-
-      continue
-    }
-
-    console.log(`  ✓ ${name} (${Date.now() - started}ms)`)
-    opSync("test.end", "passed")
+    await runOne(name, fn)
   }
+
+  onUncaught()
 }

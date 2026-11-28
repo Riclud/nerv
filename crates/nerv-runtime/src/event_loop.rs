@@ -9,7 +9,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
-use nerv_engine::{Completion, Engine, OpCall, OpError, Scheduler, ScriptError};
+use nerv_engine::{Completion, Engine, OpCall, OpError, Scheduler, ScriptError, Stop};
 
 use crate::ops;
 
@@ -47,6 +47,16 @@ impl Default for EventLoop {
             done,
             finished,
             ready: RefCell::default(),
+        }
+    }
+}
+
+impl Drop for EventLoop {
+    fn drop(&mut self) {
+        // Dropping the runtime would wait for the blocking threads, so an exit in the
+        // middle of hashing a big file would wait for the hash; they are left to finish.
+        if let Some(tokio) = self.tokio.take() {
+            tokio.shutdown_background();
         }
     }
 }
@@ -115,8 +125,9 @@ impl EventLoop {
         Self::default()
     }
 
-    /// Runs the main module and then the loop until nothing is left to wait for.
-    pub fn run(&self, engine: &mut impl Engine, main: &str) -> Result<(), ScriptError> {
+    /// Runs the main module and then the loop until nothing is left to wait for, or until
+    /// the script stops it. Timers and ops still waiting then are dropped with the loop.
+    pub fn run(&self, engine: &mut impl Engine, main: &str) -> Result<(), Stop> {
         engine.run_main(main)?;
 
         let mut main_done = false;
@@ -146,14 +157,14 @@ impl EventLoop {
             return Ok(());
         }
 
-        Err(ScriptError::new(
+        Err(Stop::Error(ScriptError::new(
             "a promise is awaited that can never settle: nothing is left to wait for",
-        ))
+        )))
     }
 
     /// Fires the timers due now, one by one. A timer set by one of them waits for the next
     /// round even with a zero delay, so a timer chain cannot starve the loop.
-    fn fire_due(&self, engine: &mut impl Engine, main_done: &mut bool) -> Result<(), ScriptError> {
+    fn fire_due(&self, engine: &mut impl Engine, main_done: &mut bool) -> Result<(), Stop> {
         let now = Instant::now();
         let due: Vec<u64> = self
             .timers
@@ -273,17 +284,14 @@ fn sleep_until(deadline: Option<Instant>) {
 }
 
 /// After every turn: a failed main module or an unhandled rejection ends the program.
-fn check(engine: &mut impl Engine, main_done: &mut bool) -> Result<(), ScriptError> {
+fn check(engine: &mut impl Engine, main_done: &mut bool) -> Result<(), Stop> {
     if !*main_done {
         match engine.main_result() {
             Some(Ok(())) => *main_done = true,
-            Some(Err(error)) => return Err(error),
+            Some(Err(error)) => return Err(Stop::Error(error)),
             None => {}
         }
     }
 
-    match engine.take_unhandled_rejection() {
-        Some(error) => Err(error),
-        None => Ok(()),
-    }
+    engine.check_rejections()
 }

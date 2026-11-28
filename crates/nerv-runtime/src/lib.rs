@@ -7,7 +7,7 @@ mod typescript;
 
 use std::fmt;
 
-use nerv_engine::{Engine, ScriptError};
+use nerv_engine::{Engine, ScriptError, Stop};
 
 pub use event_loop::EventLoop;
 pub use modules::FileModules;
@@ -34,17 +34,18 @@ impl std::error::Error for RunError {}
 
 /// Runs the prelude, then the host's script as the main module, then the event loop until
 /// nothing is left. The engine must have been made with `event_loop` as its scheduler and
-/// `host` for its sync ops.
+/// `host` for its sync ops. Gives the exit code: 0, or what the script passed to `exit`.
 pub fn run_file(
     engine: &mut impl Engine,
     event_loop: &EventLoop,
     host: &Host,
-) -> Result<(), RunError> {
+) -> Result<i32, RunError> {
     run_main(engine, event_loop, &host.script_path().to_string_lossy())
 }
 
 /// Like `run_file`, for a test file: it is imported, and the tests it registered run once it
-/// has evaluated. Progress goes to `host.test_progress()`.
+/// has evaluated. Progress goes to `host.test_progress()`. The host should be made with
+/// `Host::for_tests`, so `exit` fails a test instead of ending the run.
 pub fn run_test_file(
     engine: &mut impl Engine,
     event_loop: &EventLoop,
@@ -56,13 +57,22 @@ pub fn run_test_file(
         host.script_path().to_string_lossy()
     );
 
-    run_main(engine, event_loop, &main)
+    match run_main(engine, event_loop, &main)? {
+        0 => Ok(()),
+        code => Err(RunError::Script(ScriptError::new(format!(
+            "the file ended the run with exit code {code}"
+        )))),
+    }
 }
 
-fn run_main(engine: &mut impl Engine, event_loop: &EventLoop, main: &str) -> Result<(), RunError> {
-    engine
+fn run_main(engine: &mut impl Engine, event_loop: &EventLoop, main: &str) -> Result<i32, RunError> {
+    let result = engine
         .run_main(modules::PRELUDE)
-        .map_err(RunError::Script)?;
+        .and_then(|()| event_loop.run(engine, main));
 
-    event_loop.run(engine, main).map_err(RunError::Script)
+    match result {
+        Ok(()) => Ok(0),
+        Err(Stop::Exit(code)) => Ok(code),
+        Err(Stop::Error(error)) => Err(RunError::Script(error)),
+    }
 }

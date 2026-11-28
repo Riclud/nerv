@@ -1,6 +1,7 @@
 //! QuickJS-ng behind nerv's engine trait. Everything that touches the engine lives here.
 
 mod console;
+mod control;
 mod globals;
 mod inspect;
 mod modules;
@@ -12,10 +13,11 @@ mod timers;
 
 use std::rc::Rc;
 
-use nerv_engine::{Completion, Engine, Modules, Output, Scheduler, ScriptError, SyncOps};
+use nerv_engine::{Completion, Engine, Modules, Output, Scheduler, ScriptError, Stop, SyncOps};
 use rquickjs::promise::PromiseState;
 use rquickjs::{Context, Ctx, Error, Persistent, Promise, Runtime, Value};
 
+use crate::control::{Origin, SharedControl};
 use crate::ops::SharedOps;
 use crate::rejections::SharedRejections;
 use crate::timers::SharedTimers;
@@ -34,6 +36,7 @@ pub struct QuickJs {
     timers: SharedTimers,
     ops: SharedOps,
     rejections: SharedRejections,
+    control: SharedControl,
     context: Context,
     _runtime: Runtime,
     modules: Rc<dyn Modules>,
@@ -52,6 +55,7 @@ impl QuickJs {
         let timers = SharedTimers::default();
         let ops = SharedOps::default();
         let rejections = SharedRejections::default();
+        let control = SharedControl::default();
 
         runtime.set_loader(
             modules::HostResolver::new(modules.clone()),
@@ -67,6 +71,7 @@ impl QuickJs {
                 .and_then(|()| globals::install(&ctx, modules.clone()))
                 .and_then(|()| timers::install(&ctx, timers.clone(), scheduler.clone()))
                 .and_then(|()| ops::install(&ctx, ops.clone(), scheduler, sync_ops))
+                .and_then(|()| control::install(&ctx, control.clone()))
                 .map_err(|err| failure(&ctx, err, modules.as_ref()))
         })?;
 
@@ -75,6 +80,7 @@ impl QuickJs {
             timers,
             ops,
             rejections,
+            control,
             context,
             _runtime: runtime,
             modules,
@@ -82,24 +88,67 @@ impl QuickJs {
     }
 
     /// Runs `work`, then the microtasks it queued, and renders any exception for the user.
-    fn turn<T>(
-        &self,
-        work: impl FnOnce(&Ctx<'_>) -> rquickjs::Result<T>,
-    ) -> Result<T, ScriptError> {
+    /// Once the script has called `exit`, nothing runs and every turn answers `Stop::Exit`.
+    fn turn<T>(&self, work: impl FnOnce(&Ctx<'_>) -> rquickjs::Result<T>) -> Result<T, Stop> {
+        self.exited()?;
+
         let modules = self.modules.as_ref();
 
         self.context.with(|ctx| {
-            let value = work(&ctx).map_err(|err| failure(&ctx, err, modules))?;
+            let value = work(&ctx).map_err(|err| self.stop(&ctx, err, modules))?;
 
-            drain_jobs(&ctx).map_err(|err| failure(&ctx, err, modules))?;
+            drain_jobs(&ctx).map_err(|err| self.stop(&ctx, err, modules))?;
+            self.exited()?;
 
             Ok(value)
         })
     }
+
+    fn exited(&self) -> Result<(), Stop> {
+        match self.control.borrow().exit_code() {
+            Some(code) => Err(Stop::Exit(code)),
+            None => Ok(()),
+        }
+    }
+
+    fn stop(&self, ctx: &Ctx<'_>, err: Error, modules: &dyn Modules) -> Stop {
+        let Some(code) = self.control.borrow().exit_code() else {
+            return Stop::Error(failure(ctx, err, modules));
+        };
+
+        // The exit error is still pending in the context; it is taken so nothing sees it.
+        if matches!(err, Error::Exception) {
+            let _ = ctx.catch();
+        }
+
+        Stop::Exit(code)
+    }
+}
+
+/// An exception `result` carries goes to the uncaught handler when the script set one.
+fn to_handler(
+    ctx: &Ctx<'_>,
+    control: &SharedControl,
+    result: rquickjs::Result<()>,
+    origin: Origin,
+) -> rquickjs::Result<()> {
+    let handler = control.borrow().handler();
+
+    let (Err(Error::Exception), Some(handler)) = (&result, handler) else {
+        return result;
+    };
+
+    if control.borrow().exit_code().is_some() {
+        return result;
+    }
+
+    let reason = ctx.catch();
+
+    handler.restore(ctx)?.call((reason, origin.name()))
 }
 
 impl Engine for QuickJs {
-    fn run_main(&mut self, name: &str) -> Result<(), ScriptError> {
+    fn run_main(&mut self, name: &str) -> Result<(), Stop> {
         let code = self.modules.load(name).map_err(ScriptError::new)?;
         let promise = self.turn(|ctx| {
             let (_, promise) = modules::declare(ctx, name, code, true)?.eval()?;
@@ -134,10 +183,12 @@ impl Engine for QuickJs {
         })
     }
 
-    fn fire_timer(&mut self, id: u64) -> Result<(), ScriptError> {
+    fn fire_timer(&mut self, id: u64) -> Result<(), Stop> {
         let Some(due) = self.timers.borrow_mut().take_due(id) else {
             return Ok(());
         };
+
+        let control = self.control.clone();
 
         self.turn(|ctx| {
             let callback = due.callback.restore(ctx)?;
@@ -147,31 +198,75 @@ impl Engine for QuickJs {
                 .map(|arg| arg.restore(ctx))
                 .collect::<rquickjs::Result<Vec<Value>>>()?;
 
-            callback.call::<_, ()>((rquickjs::function::Rest(args),))
+            let result = callback.call::<_, ()>((rquickjs::function::Rest(args),));
+
+            to_handler(ctx, &control, result, Origin::Exception)
         })
     }
 
-    fn complete_ops(&mut self, completions: Vec<Completion>) -> Result<(), ScriptError> {
+    fn complete_ops(&mut self, completions: Vec<Completion>) -> Result<(), Stop> {
         let ops = self.ops.clone();
 
         self.turn(|ctx| ops::settle(ctx, &ops, completions))
     }
 
-    fn take_unhandled_rejection(&mut self) -> Option<ScriptError> {
-        let modules = self.modules.as_ref();
+    fn check_rejections(&mut self) -> Result<(), Stop> {
         let main = self.main.clone();
+        let rejections = self.rejections.clone();
+        let control = self.control.clone();
+        let modules = self.modules.clone();
 
-        self.context.with(|ctx| {
-            let main = main
-                .and_then(|main| main.restore(&ctx).ok())
-                .map(Promise::into_value);
-            let reason = self.rejections.borrow_mut().take(&ctx, main.as_ref())?;
-            let described = console::describe_uncaught(reason, modules);
-            let plain = described.strip_prefix("Uncaught ").unwrap_or(&described);
+        // A handler can leave new rejections behind, so this goes on until none are left.
+        loop {
+            let unhandled = self.turn(|ctx| {
+                let main = main
+                    .clone()
+                    .and_then(|main| main.restore(ctx).ok())
+                    .map(Promise::into_value);
+                let reasons = rejections.borrow_mut().take(ctx, main.as_ref());
 
-            Some(ScriptError::new(format!("Uncaught (in promise) {plain}")))
-        })
+                let Some(first) = reasons.first().cloned() else {
+                    return Ok(Rejected::None);
+                };
+
+                let Some(handler) = control.borrow().handler() else {
+                    return Ok(Rejected::Unhandled(describe_rejection(
+                        first,
+                        modules.as_ref(),
+                    )));
+                };
+
+                let handler = handler.restore(ctx)?;
+
+                for reason in reasons {
+                    handler.call::<_, ()>((reason, Origin::Rejection.name()))?;
+                }
+
+                Ok(Rejected::Handled)
+            })?;
+
+            match unhandled {
+                Rejected::None => return Ok(()),
+                Rejected::Handled => {}
+                Rejected::Unhandled(described) => {
+                    return Err(Stop::Error(ScriptError::new(described)));
+                }
+            }
+        }
     }
+}
+
+enum Rejected {
+    None,
+    Handled,
+    Unhandled(String),
+}
+
+fn describe_rejection(reason: Value<'_>, modules: &dyn Modules) -> String {
+    let described = console::describe_uncaught(reason, modules);
+    let plain = described.strip_prefix("Uncaught ").unwrap_or(&described);
+
+    format!("Uncaught (in promise) {plain}")
 }
 
 impl Drop for QuickJs {
@@ -182,6 +277,7 @@ impl Drop for QuickJs {
         self.timers.borrow_mut().clear();
         self.ops.borrow_mut().clear();
         self.rejections.borrow_mut().clear();
+        self.control.borrow_mut().clear();
     }
 }
 

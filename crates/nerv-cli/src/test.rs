@@ -103,7 +103,7 @@ fn display(file: &Path) -> String {
 
 /// Runs one file and prints what went wrong outside the tests themselves.
 fn run_file(file: &Path) -> TestProgress {
-    let host = match Host::new(file, Vec::new()) {
+    let host = match Host::for_tests(file) {
         Ok(host) => Rc::new(host),
         Err(error) => return failed_to_run(&error),
     };
@@ -115,8 +115,8 @@ fn run_file(file: &Path) -> TestProgress {
 
     let result = nerv_runtime::run_test_file(&mut engine, &event_loop, &host);
 
-    // The program ended under a test (an unhandled rejection, a loop with nothing left to
-    // wait for): that test is the one that failed.
+    // The program ended under a test (a loop with nothing left to wait for): that test is
+    // the one that failed.
     let Err(error) = result else {
         return host.test_progress();
     };

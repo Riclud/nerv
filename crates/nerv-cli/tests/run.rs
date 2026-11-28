@@ -283,6 +283,15 @@ fn process_gives_arguments_environment_and_exit() {
 }
 
 #[test]
+fn exit_stops_the_script_where_no_catch_or_finally_sees_it() {
+    let output = run("exit-uncatchable.js");
+
+    assert_eq!(output.status.code(), Some(255), "{}", text(&output.stderr));
+    assert_eq!(text(&output.stdout), "before the exit\n");
+    assert_eq!(text(&output.stderr), "");
+}
+
+#[test]
 fn sha256_matches_known_digests_and_sha256sum() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("hash-{}", std::process::id()));
 
@@ -849,6 +858,36 @@ fn an_unhandled_rejection_fails_the_test_that_caused_it() {
     );
     assert!(
         stdout.ends_with("0 passed, 1 failed, 0 skipped (T ms)\n"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn exit_and_uncaught_errors_fail_one_test_and_the_file_goes_on() {
+    let (code, stdout, _) = nerv_test(&["tests/nerv/fixtures/survives.ts"]);
+
+    assert_eq!(code, Some(1));
+    assert!(
+        stdout.starts_with(
+            "tests/nerv/fixtures/survives.ts\n  \
+             ✗ calls exit\n    \
+             Error: exit(3) was called in a test\n"
+        ),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("\n  ✗ throws in a timer\n    Uncaught Error: thrown later\n"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains(
+            "\n  ✗ leaves two rejections behind\n    Uncaught (in promise) Error: first\n"
+        ),
+        "{stdout}"
+    );
+    assert!(
+        stdout
+            .ends_with("  ✓ still runs after them (Tms)\n\n1 passed, 3 failed, 0 skipped (T ms)\n"),
         "{stdout}"
     );
 }
