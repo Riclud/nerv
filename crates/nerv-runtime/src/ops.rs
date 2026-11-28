@@ -117,16 +117,6 @@ pub fn start(
 
             Box::pin(async move { resources.wait_child(id).await })
         }
-        "process.kill" => {
-            let (id, pid) = (args.id(0)?, args.id(1)?);
-            let signal = crate::child::signal_number(&args.string(2)?)?;
-
-            Box::pin(async move {
-                resources
-                    .signal_child(id, pid as u32, signal)
-                    .map(|()| Value::Undefined)
-            })
-        }
         "net.fetchStart" => Box::pin(fetch_start(
             resources,
             args.string(0)?,
@@ -353,6 +343,16 @@ impl SyncOps for Host {
             "process.write" => write_raw(args.count(0)?, &args.body(1)?.unwrap_or_default()),
             "process.platform" => Ok(platform()),
             "process.terminals" => Ok(terminals()),
+            // Sent before the call returns, so a program that exits right after `kill` has
+            // sent it.
+            "process.kill" => {
+                let (id, pid) = (args.id(0)?, args.id(1)?);
+                let signal = crate::child::signal_number(&args.string(2)?)?;
+
+                self.loop_resources()?
+                    .signal_child(id, pid as u32, signal)
+                    .map(|()| Value::Undefined)
+            }
             "process.signal" => signal_process(args.id(0)?, args.count(1)?),
             "http.bind" => {
                 crate::http::bind(self.loop_resources()?, &args.string(0)?, args.port(1)?)

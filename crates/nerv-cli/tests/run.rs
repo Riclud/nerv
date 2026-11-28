@@ -1088,6 +1088,36 @@ fn process_on_signal_hears_signals_and_does_not_keep_the_program_alive() {
 }
 
 #[test]
+fn a_program_killed_right_before_exit_is_gone() {
+    let output = run("bun-kill.js");
+
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+
+    let pid: u32 = text(&output.stdout)
+        .trim()
+        .parse()
+        .expect("the pid is printed");
+    let state = format!("/proc/{pid}/stat");
+
+    // Gone, or a zombie that nobody has collected yet.
+    for _ in 0..40 {
+        let ended = std::fs::read_to_string(&state).map_or(true, |stat| {
+            stat.rsplit(") ")
+                .next()
+                .is_some_and(|rest| rest.starts_with('Z'))
+        });
+
+        if ended {
+            return;
+        }
+
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+
+    panic!("the program {pid} is still running");
+}
+
+#[test]
 fn readline_gives_the_lines_of_standard_input_as_node_does() {
     let mut child = Command::new(env!("CARGO_BIN_EXE_nerv"))
         .args(["run", script("readline.js").to_str().unwrap()])

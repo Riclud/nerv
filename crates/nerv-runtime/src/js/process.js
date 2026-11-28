@@ -123,7 +123,11 @@ export class Subprocess {
   kill(signal = "SIGTERM") {
     if (this.#exit) return
 
-    void op("process.kill", this.#child, this.pid, typeof signal === "number" ? signalNames[signal] : signal)
+    try {
+      opSync("process.kill", this.#child, this.pid, typeof signal === "number" ? signalNames[signal] : signal)
+    } catch {
+      // The program has ended and been closed meanwhile: there is nothing left to stop.
+    }
   }
 }
 

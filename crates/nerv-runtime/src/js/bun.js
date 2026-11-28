@@ -272,6 +272,9 @@ const spawn = (command, maybeOptions = {}) => {
       return child?.signalCode ?? null
     },
     kill(signal) {
+      // Sent at once when the program is running, so a script that exits right after has sent it.
+      if (child) return child.kill(signal)
+
       void started.then((each) => each.kill(signal))
     },
   }
