@@ -13,3 +13,9 @@ lazyGlobals("nerv:internal/web", [
   "Event",
   "EventTarget",
 ])
+
+lazyGlobals("nerv:internal/streams", [
+  "ReadableStream",
+  "ReadableStreamDefaultController",
+  "ReadableStreamDefaultReader",
+])
