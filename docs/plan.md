@@ -66,6 +66,18 @@ needs abstracting shows up once there is a second engine, not before.
     gaps for Pulsar: `spyOn` in `nerv:test`, write-mode `fs.promises.open` with
     `FileHandle.sync` were its first two.
 
+## How the split works
+
+Pulsar apps run on this runtime, and the rule for what lives where: **JS
+orchestrates, Rust computes**. nerv is the puppeteer — the event loop, glue and
+promises; everything CPU-bound moves into Rust ops or the host. Measured on the
+UI work: a 1000-row rerender costs about 44 ms of JS under nerv (build+serialize
+22, diff 15) against 3.7 ms under Bun's JIT, so the tree diff and the
+serialization walk are the first candidates for a `ui.diff` op; a 100-row
+rerender at 4 ms is already within one frame. Startup went the other way: nerv
+boots in 2.4 ms against Bun's 9.6, and a Pulsar app reaches the first frame as
+fast as it did on Bun, because the host and QML dominate.
+
 From the first day:
 
 - **Tests**: a folder of JS files run by `nerv test`; parts of test262 later.
