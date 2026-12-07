@@ -68,15 +68,24 @@ needs abstracting shows up once there is a second engine, not before.
 
 ## Speed, measured
 
-The cheap global levers first, and one already tried: **mimalloc as the
-global allocator** helped the allocation-heavy ops (a sqlite select over 950
-rows −19%, the render walk −12%) but slowed the startup by about 14% — the
-one number nerv lives on — so it stayed out. LTO and one codegen unit were
-already in. The levers that remain: zero-copy `Uint8Array` hand-offs for
-byte-heavy ops, `Records` for sqlite's row conversions, prepared statements,
-bytecode for a whole app bundle at build time, and a second engine with a
-JIT behind the engine trait for compute-heavy work — the trait exists for
-exactly that.
+The cheap global levers first, and two already tried. **mimalloc as the
+global allocator** helped the allocation-heavy ops but slowed the startup by
+about 14% — the one number nerv lives on — so it stayed out. **mimalloc as
+the engine's own heap**, through rquickjs's allocator hook (no header, no
+rounding per allocation, unlike the `rust-alloc` bridge), was tried against
+the system allocator in interleaved runs and lost the same way: the startup
++11%, the op bridge and pure JSON parity. QuickJS allocates millions of
+tiny values that reference counting frees at once, and glibc's tcache is
+excellent at that shape. LTO and one codegen unit were already in.
+
+`bench/core.ts` carries the core numbers now: a converted op call (8.4–9.5 ms
+per 1000-node tree across the bridge), pure JSON work (about 4.2 ms), and a
+string-heavy loop (about 0.6 ms); `bench/startup.sh` keeps the startup
+against bun, node and qjs. The levers that remain: bytecode for the builtin
+modules at boot, zero-copy `Uint8Array` hand-offs for byte-heavy ops,
+`Records` for sqlite's row conversions, prepared statements, bytecode for a
+whole app bundle at build time, and PrimJS's techniques — its interpreter
+and tracing GC — studied from its sources rather than re-built.
 
 ## How the split works
 

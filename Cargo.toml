@@ -11,7 +11,7 @@ rust-version = "1.98"
 nerv-engine = { path = "crates/nerv-engine" }
 nerv-runtime = { path = "crates/nerv-runtime" }
 engine-quickjs = { path = "crates/engine-quickjs" }
-rquickjs = { version = "0.15", features = ["loader"] }
+rquickjs = { version = "0.15", features = ["loader", "allocator"] }
 oxc = { version = "0.160", features = ["transformer", "codegen", "semantic", "ast_visit"] }
 oxc_sourcemap = "10"
 getrandom = "0.2"
