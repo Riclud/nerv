@@ -346,8 +346,6 @@ impl SyncOps for Host {
             "process.args" => Ok(strings(&self.args)),
             "ui.diff" => crate::ui::diff(args.take(0), args.take(1)),
             "ui.diffCached" => crate::ui::diff_cached(args.take(0)),
-            "ui.diffRaw" => crate::ui::diff_raw(args.take(0), args.take(1)),
-            "ui.diffCachedRaw" => crate::ui::diff_cached_raw(args.take(0)),
             "process.execPath" => Ok(path_value(&self.exec_path)),
             "process.scriptPath" => Ok(path_value(&self.script_path)),
             "process.env" => Ok(environment()),

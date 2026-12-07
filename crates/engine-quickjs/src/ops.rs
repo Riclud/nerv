@@ -172,6 +172,26 @@ fn call_sync<'js>(ctx: Ctx<'js>, args: Rest<Value<'js>>) -> Result<Value<'js>> {
     };
 
     let name = name.to_string()?;
+
+    // The ui diff reads both trees where they already live: converting them
+    // into op values would cost more than the diff itself.
+    if name == "ui.diffRaw" {
+        let mut raw = args.into_iter();
+
+        let Some(previous) = raw.next() else {
+            return Err(Exception::throw_type(&ctx, "ui.diffRaw needs two trees"));
+        };
+
+        let Some(next) = raw.next() else {
+            return Err(Exception::throw_type(&ctx, "ui.diffRaw needs two trees"));
+        };
+
+        return match crate::ui::diff_raw(&ctx, &previous, &next) {
+            Some(text) => rquickjs::String::from_str(ctx, &text).map(|text| text.into_value()),
+            None => Ok(Value::new_null(ctx)),
+        };
+    }
+
     let args = args
         .map(|arg| to_op_value(&ctx, arg, 0))
         .collect::<Result<Vec<_>>>()?;

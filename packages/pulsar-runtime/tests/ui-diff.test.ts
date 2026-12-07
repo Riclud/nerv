@@ -22,6 +22,8 @@ const build = (path: string, depth: number, state: { n: number }): Tree => {
 
   if (random(state) < 0.3) props.extra = Math.floor(random(state) * 9)
   if (random(state) < 0.15) props.void = undefined
+  if (random(state) < 0.3) props.flag = random(state) < 0.5
+  if (random(state) < 0.15) props.off = false
 
   const node: Tree = { path, props, type: random(state) < 0.5 ? "text" : "row" }
 
@@ -49,6 +51,9 @@ const mutate = (tree: Tree, state: { n: number }): Tree => {
   if (random(state) < 0.4) next.props.text = `t${Math.floor(random(state) * 100)}`
   if (random(state) < 0.2) delete next.props.extra
   if (random(state) < 0.2) next.props.extra = Math.floor(random(state) * 9)
+  if (random(state) < 0.2) next.props.flag = !next.props.flag
+  if (random(state) < 0.2) delete next.props.off
+  if (random(state) < 0.2) next.props.off = false
   if (random(state) < 0.15) next.type = next.type === "text" ? "row" : "text"
 
   const children = (tree.children ?? []).map((child) => mutate(child, state))
@@ -99,9 +104,18 @@ describe("the accelerated ui diff", () => {
       const rust = nervUi.diff(previous, next) as unknown[] | null
 
       // The strongest claim, and one that needs no re-implementation of the
-      // host's apply: the two diff engines emit the same patches.
+      // host's apply: the two diff engines emit the same patches — the value
+      // op as arrays, and the raw walk as the JSON text the host reads.
       expect((js === null) === (rust === null)).toBe(true)
       expect(JSON.stringify(rust)).toBe(JSON.stringify(js))
+
+      const raw = nervUi.diffRaw(previous, next)
+
+      expect((raw === null) === (js === null)).toBe(true)
+
+      if (raw !== null && js !== null) {
+        expect(JSON.parse(raw.raw)).toEqual(js)
+      }
     }
   })
 })
