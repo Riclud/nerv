@@ -397,6 +397,13 @@ export const createRuntime = (options: RuntimeOptions): RuntimeApi => {
       }
 
       app.onSendUi = (label, tree) => send({ jsonrpc: "2.0", method: "__ui", params: { target: label, tree } })
+      app.onSendUiRaw = (label, raw) => {
+        // The tree comes from the engine's render walk as the JSON the host
+        // reads; it is spliced in whole, and no tree becomes a JS object.
+        sendRaw(
+          `{"jsonrpc":"2.0","method":"__ui","params":{"target":${JSON.stringify(label)},"tree":${raw}}}`,
+        )
+      }
       app.onSendUiPatch = (label, patches) =>
         send({ jsonrpc: "2.0", method: "__ui-patch", params: { target: label, patches } })
       app.onSendUiPatchRaw = (label, raw) => {

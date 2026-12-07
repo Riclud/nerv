@@ -173,6 +173,31 @@ fn call_sync<'js>(ctx: Ctx<'js>, args: Rest<Value<'js>>) -> Result<Value<'js>> {
 
     let name = name.to_string()?;
 
+    // The render path reads the app's nodes where they already live:
+    // converting them into op values would cost more than the work itself.
+    if name == "ui.render" {
+        let mut raw = args.into_iter();
+
+        let Some(label) = raw.next().and_then(|label| label.as_string().and_then(|text| text.to_string().ok())) else {
+            return Err(Exception::throw_type(&ctx, "ui.render needs a label and the nodes"));
+        };
+
+        let Some(nodes) = raw.next() else {
+            return Err(Exception::throw_type(&ctx, "ui.render needs a label and the nodes"));
+        };
+
+        let Some((kind, text)) = crate::render::render(&ctx, &label, &nodes) else {
+            return Ok(Value::new_null(ctx));
+        };
+
+        let out = rquickjs::Object::new(ctx.clone())?;
+
+        out.set("kind", kind)?;
+        out.set("text", text)?;
+
+        return Ok(out.into_value());
+    }
+
     // The ui diff reads both trees where they already live: converting them
     // into op values would cost more than the diff itself.
     if name == "ui.diffRaw" {

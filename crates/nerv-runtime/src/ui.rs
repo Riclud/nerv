@@ -210,7 +210,8 @@ fn keyed_child_ops(previous: &Value, next: &Value) -> Option<ChildOps> {
         }
 
         if !before.iter().any(|(seen, _)| seen == path) {
-            order.insert(index, path.to_string());
+            let at = index.min(order.len());
+            order.insert(at, path.to_string());
             ops.push(insert_patch(path_of(next), index, child));
 
             continue;
@@ -224,7 +225,8 @@ fn keyed_child_ops(previous: &Value, next: &Value) -> Option<ChildOps> {
             .map_or(order.len() - 1, |found| index + found);
 
         order.remove(at);
-        order.insert(index, path.to_string());
+        let at = index.min(order.len());
+        order.insert(at, path.to_string());
         ops.push(move_patch(path, index));
     }
 

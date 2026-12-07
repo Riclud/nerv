@@ -11,6 +11,7 @@ mod script;
 mod stack;
 mod text;
 mod timers;
+mod render;
 mod ui;
 
 use std::rc::Rc;
