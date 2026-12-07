@@ -82,6 +82,8 @@ export const createRuntime = (options: RuntimeOptions): RuntimeApi => {
 
   const send = (message: unknown): void => transport.send(message)
 
+  const sendRaw = (text: string): void => transport.sendRaw?.(text)
+
   setManifest(options.manifest)
   setPlatformInfo({ os: platform.os, kind: platform.kind, engine: platform.name })
   installCapabilities(platform)
@@ -397,6 +399,13 @@ export const createRuntime = (options: RuntimeOptions): RuntimeApi => {
       app.onSendUi = (label, tree) => send({ jsonrpc: "2.0", method: "__ui", params: { target: label, tree } })
       app.onSendUiPatch = (label, patches) =>
         send({ jsonrpc: "2.0", method: "__ui-patch", params: { target: label, patches } })
+      app.onSendUiPatchRaw = (label, raw) => {
+        // The patches come from the engine's diff as the JSON the host reads;
+        // they are spliced in whole, and no patch becomes a JS object.
+        sendRaw(
+          `{"jsonrpc":"2.0","method":"__ui-patch","params":{"target":${JSON.stringify(label)},"patches":${raw}}}`,
+        )
+      }
       app.onUiCommand = (command) => send({ jsonrpc: "2.0", method: "__ui-command", params: command })
       shortcutInternals.flush()
       app.onAddRecentDocument = (path) => send({ jsonrpc: "2.0", method: "__recent", params: { action: "add", path } })

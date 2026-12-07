@@ -320,8 +320,95 @@ fn diff_node(previous: &Value, next: &Value, patches: &mut Vec<Value>) {
     }
 }
 
+/// The patches as the JSON text the host reads, written straight from the
+/// values: the runtime splices it into its frame, and no JS object is built.
+fn to_json(value: &Value, out: &mut String) {
+    match value {
+        Value::Undefined | Value::Null | Value::Bytes(_) | Value::Records { .. } => out.push_str("null"),
+        Value::Bool(true) => out.push_str("true"),
+        Value::Bool(false) => out.push_str("false"),
+        Value::Number(n) => {
+            if n.is_nan() || n.is_infinite() {
+                out.push_str("null")
+            } else if n.fract() == 0.0 && n.abs() < 1e21 {
+                out.push_str(&format!("{}", *n as i64));
+            } else {
+                out.push_str(&format!("{}", n));
+            }
+        }
+        Value::String(s) => write_json_string(s, out),
+        Value::Array(items) => {
+            out.push('[');
+
+            for (index, item) in items.iter().enumerate() {
+                if index > 0 {
+                    out.push(',');
+                }
+
+                to_json(item, out);
+            }
+
+            out.push(']');
+        }
+        Value::Object(entries) => {
+            out.push('{');
+
+            let mut first = true;
+
+            for (key, value) in entries.iter() {
+                // As `JSON.stringify`: an undefined prop is not there at all.
+                if matches!(value, Value::Undefined) {
+                    continue;
+                }
+
+                if !first {
+                    out.push(',');
+                }
+
+                first = false;
+
+                write_json_string(key, out);
+                out.push(':');
+                to_json(value, out);
+            }
+
+            out.push('}');
+        }
+    }
+}
+
+fn write_json_string(text: &str, out: &mut String) {
+    out.push('"');
+
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\u{08}' => out.push_str("\\b"),
+            '\u{0c}' => out.push_str("\\f"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+
+    out.push('"');
+}
+
+/// The tree the previous diff ended at, kept so the next rerender does not
+/// cross the boundary twice. One app renders on one thread; the mutex is for
+/// the worker that may share the process.
+static PREVIOUS: std::sync::Mutex<Option<Value>> = std::sync::Mutex::new(None);
+
+fn store(next: Value) {
+    *PREVIOUS.lock().expect("the ui cache locks") = Some(next);
+}
+
 /// The patches that turn `previous` into `next`, or null when the trees
 /// cannot be matched (a top path differs, or the roots changed shape).
+/// `next` stays as the cache for the next rerender.
 pub fn diff(previous: Value, next: Value) -> Result<Value, OpError> {
     let (prev_roots, next_roots) = match (&previous, &next) {
         (Value::Array(a), Value::Array(b)) => (a, b),
@@ -341,6 +428,80 @@ pub fn diff(previous: Value, next: Value) -> Result<Value, OpError> {
 
         diff_node(before, after, &mut patches);
     }
+
+    store(next);
+
+    Ok(Value::Array(patches))
+}
+
+/// `ui.diffRaw`: the same patches as JSON text, and `next` stays as the cache.
+pub fn diff_raw(previous: Value, next: Value) -> Result<Value, OpError> {
+    let patches = diff(previous, next)?;
+
+    if patches == Value::Null {
+        return Ok(Value::Null);
+    }
+
+    let mut text = String::new();
+
+    to_json(&patches, &mut text);
+
+    Ok(Value::String(text))
+}
+
+/// `ui.diffCachedRaw`: against the cached tree, out as JSON text.
+pub fn diff_cached_raw(next: Value) -> Result<Value, OpError> {
+    let patches = diff_cached(next)?;
+
+    if patches == Value::Null {
+        return Ok(Value::Null);
+    }
+
+    let mut text = String::new();
+
+    to_json(&patches, &mut text);
+
+    Ok(Value::String(text))
+}
+
+/// Diff against the tree the previous call left behind: the JS side says the
+/// `previous` it would pass is the very object this cache holds. Without it
+/// (a first call, or another window) the caller falls back to `ui.diff`.
+pub fn diff_cached(next: Value) -> Result<Value, OpError> {
+    let previous = PREVIOUS.lock().expect("the ui cache locks").take();
+
+    let Some(previous) = previous else {
+        return Err(OpError::new("ESTALE", "ESTALE: no cached ui tree"));
+    };
+
+    let (prev_roots, next_roots) = match (&previous, &next) {
+        (Value::Array(a), Value::Array(b)) => (a, b),
+        _ => {
+            store(next);
+
+            return Ok(Value::Null);
+        }
+    };
+
+    if prev_roots.len() != next_roots.len() {
+        store(next);
+
+        return Ok(Value::Null);
+    }
+
+    let mut patches = Vec::new();
+
+    for (before, after) in prev_roots.iter().zip(next_roots) {
+        if path_of(before) != path_of(after) {
+            store(next);
+
+            return Ok(Value::Null);
+        }
+
+        diff_node(before, after, &mut patches);
+    }
+
+    store(next);
 
     Ok(Value::Array(patches))
 }

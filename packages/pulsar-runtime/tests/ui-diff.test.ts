@@ -88,7 +88,14 @@ describe("the accelerated ui diff", () => {
       const previous = [build("/root", 3, state)]
       const next = [mutate(previous[0]!, state)]
 
-      const js = diffUiTrees(previous, next)
+      // The SDK prefers the raw form; both sides read as patch lists here.
+      const unwrap = (result: unknown): unknown[] | null => {
+        if (result === null) return null
+
+        return "raw" in (result as { raw: string }) ? (JSON.parse((result as { raw: string }).raw) as unknown[]) : (result as unknown[])
+      }
+
+      const js = unwrap(diffUiTrees(previous, next))
       const rust = nervUi.diff(previous, next) as unknown[] | null
 
       // The strongest claim, and one that needs no re-implementation of the

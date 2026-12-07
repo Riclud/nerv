@@ -28,6 +28,9 @@ export interface RuntimeInfo {
 export interface Transport {
   readonly supportsBinary: boolean
   send(message: unknown): void
+  /** A control frame whose payload is already JSON text; engines with the
+   * accelerated ui diff are the only senders. */
+  sendRaw?(text: string): void
   sendBinary(streamId: number, data: Uint8Array): void
   onMessage(handler: (message: unknown) => void): void
   onData(handler: (streamId: number, data: Uint8Array) => void): void

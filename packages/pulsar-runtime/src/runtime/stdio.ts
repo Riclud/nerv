@@ -14,6 +14,10 @@ export const createStdioTransport = (): Transport => {
     process.stdout.write(encodeFrame(FRAME_CONTROL, payload))
   }
 
+  const sendRaw = (text: string): void => {
+    process.stdout.write(encodeFrame(FRAME_CONTROL, Buffer.from(text, "utf8")))
+  }
+
   const sendBinary = (streamId: number, data: Uint8Array): void => {
     process.stdout.write(encodeDataFrame(streamId, data))
   }
@@ -72,6 +76,7 @@ export const createStdioTransport = (): Transport => {
   return {
     supportsBinary: true,
     send,
+    sendRaw,
     sendBinary,
     onMessage: (handler) => {
       messageHandler = handler
