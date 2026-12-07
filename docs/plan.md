@@ -66,6 +66,18 @@ needs abstracting shows up once there is a second engine, not before.
     gaps for Pulsar: `spyOn` in `nerv:test`, write-mode `fs.promises.open` with
     `FileHandle.sync` were its first two.
 
+## Speed, measured
+
+The cheap global levers first, and one already tried: **mimalloc as the
+global allocator** helped the allocation-heavy ops (a sqlite select over 950
+rows −19%, the render walk −12%) but slowed the startup by about 14% — the
+one number nerv lives on — so it stayed out. LTO and one codegen unit were
+already in. The levers that remain: zero-copy `Uint8Array` hand-offs for
+byte-heavy ops, `Records` for sqlite's row conversions, prepared statements,
+bytecode for a whole app bundle at build time, and a second engine with a
+JIT behind the engine trait for compute-heavy work — the trait exists for
+exactly that.
+
 ## How the split works
 
 Pulsar apps run on this runtime, and the rule for what lives where: **JS
