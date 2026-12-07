@@ -78,6 +78,16 @@ the system allocator in interleaved runs and lost the same way: the startup
 tiny values that reference counting frees at once, and glibc's tcache is
 excellent at that shape. LTO and one codegen unit were already in.
 
+PrimJS was studied where it stands, not taken: its interpreter generates
+per-architecture assembly through a patched LLVM, and the pregenerated
+handlers are arm64 only — on Linux x86_64 the build falls back to QuickJS's
+own interpreter and loses to quickjs-ng (about 1971 ms against 1623 ms on a
+mixed CPU load; the +56% over upstream QuickJS and the parity with V8
+jitless are arm64 numbers). It builds with clang, not gcc: the engine
+headers use compound literals gcc rejects. The path back to it: when
+pulsar's Android target runs on nerv, PrimJS behind the engine trait buys
+the arm64 gains for that platform; or their x86_64 handlers arrive.
+
 `bench/core.ts` carries the core numbers now: a converted op call (8.4–9.5 ms
 per 1000-node tree across the bridge), pure JSON work (about 4.2 ms), and a
 string-heavy loop (about 0.6 ms); `bench/startup.sh` keeps the startup
