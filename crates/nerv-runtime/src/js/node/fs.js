@@ -561,11 +561,149 @@ export class FileHandle {
   }
 }
 
-const openHandle = async (path, flags = undefined, _mode = undefined) => {
-  readFlags(flags)
-  await files.readAt(toPath(path), 0, 0)
+// Node's open flags as nerv's six booleans of fs.open: read, write, append, create,
+// truncate, createNew. The `s` of a sync variant reads as its base; `x` makes it exclusive.
+const openFlags = (flags) => {
+  const name = typeof flags === "string" ? flags : "r"
+  const exclusive = name.includes("x")
+  const base = name.replaceAll(/[+xs]/g, "")
 
-  return new FileHandle(register(toPath(path)))
+  if (base === "r") return { read: true }
+  if (base === "r+") return { read: true, write: true }
+  if (base === "w") return { write: true, create: true, truncate: true, createNew: exclusive }
+  if (base === "w+") return { read: true, write: true, create: true, truncate: true, createNew: exclusive }
+  if (base === "a") return { append: true, create: true, createNew: exclusive }
+  if (base === "a+") return { read: true, append: true, create: true, createNew: exclusive }
+
+  throw Object.assign(new RangeError(`invalid argument, flags: "${name}"`), { code: "ERR_INVALID_ARG_VALUE" })
+}
+
+/** A file opened for writing: writes go on from the cursor, `sync` reaches the disk. */
+class WriteHandle {
+  #id
+  #path
+  #fd
+
+  constructor(id, path) {
+    this.#id = id
+    this.#path = path
+    this.#fd = register(path)
+  }
+
+  get fd() {
+    return this.#fd
+  }
+
+  // Positional writes are not here yet; a write goes on from the cursor.
+  async write(data, offsetOrPosition = null, lengthOrEncoding = undefined, position = undefined) {
+    let bytes
+    let at = null
+
+    if (typeof data === "string") {
+      at = offsetOrPosition
+      bytes = Buffer.from(data, lengthOrEncoding ?? "utf8")
+    } else {
+      const offset = offsetOrPosition ?? 0
+      const size = lengthOrEncoding ?? Math.max(data.byteLength - offset, 0)
+
+      at = position
+      bytes = data.subarray(offset, offset + size)
+    }
+
+    if (at !== null && at !== undefined && at !== 0) {
+      throw Object.assign(new RangeError(`writing at a position is not supported here, write`), { code: "ESPIPE" })
+    }
+
+    await op("res.write", this.#id, bytes)
+
+    return { bytesWritten: bytes.length, buffer: bytes }
+  }
+
+  async writeFile(data, options = undefined) {
+    const encoding = encodingOf(options)
+
+    if (typeof data === "string") {
+      await op("res.write", this.#id, Buffer.from(data, encoding ?? "utf8"))
+
+      return
+    }
+
+    if (!(data instanceof Uint8Array)) {
+      throw Object.assign(new TypeError('The "data" argument must be of type string or an instance of Buffer, TypedArray, or DataView'), {
+        code: "ERR_INVALID_ARG_TYPE",
+      })
+    }
+
+    await op("res.write", this.#id, data)
+  }
+
+  async read(bufferOrOptions = undefined, offsetOrOptions = undefined, length = undefined, position = undefined) {
+    const entry = lookup(this.#fd, "read")
+    const given = bufferOrOptions instanceof Uint8Array
+    const settings = given ? undefined : bufferOrOptions
+    const buffer = given ? bufferOrOptions : (settings?.buffer ?? Buffer.alloc(16384))
+    const { offset, size, at } = given
+      ? readArguments(buffer, offsetOrOptions, length, position)
+      : readArguments(buffer, settings ?? {}, undefined, undefined)
+
+    let read = 0
+
+    for (let from = at ?? entry.position; read < size; ) {
+      const bytes = await files.readAt(entry.path, from + read, Math.min(size - read, MAX_PIECE))
+
+      if (bytes.length === 0) break
+
+      fill(buffer, offset + read, bytes)
+      read += bytes.length
+    }
+
+    if (at === null) entry.position += read
+
+    return { bytesRead: read, buffer }
+  }
+
+  async readFile(options = undefined) {
+    const entry = lookup(this.#fd, "read")
+    const bytes = await files.readRange(entry.path, entry.position, Infinity)
+
+    entry.position += bytes.length
+
+    return decoded(bytes, encodingOf(options))
+  }
+
+  async stat() {
+    return new Stats(await files.stat(lookup(this.#fd, "fstat").path))
+  }
+
+  async sync() {
+    await op("fs.sync", this.#id)
+  }
+
+  async close() {
+    descriptors.delete(this.#fd)
+    await op("res.close", this.#id)
+  }
+
+  [Symbol.asyncDispose]() {
+    return this.close()
+  }
+}
+
+const openHandle = async (path, flags = undefined, _mode = undefined) => {
+  const options = openFlags(flags)
+  const target = toPath(path)
+
+  if (!options.write && !options.append) {
+    readFlags(flags)
+    await files.readAt(target, 0, 0)
+
+    return new FileHandle(register(target))
+  }
+
+  const booleans = [options.read, options.write, options.append, options.create, options.truncate, options.createNew]
+  const id = await op("fs.open", target, ...booleans.map(Boolean))
+
+  return new WriteHandle(id, target)
 }
 
 export const promises = {

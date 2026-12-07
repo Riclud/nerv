@@ -406,6 +406,19 @@ impl Resources {
         written.map_err(|error| crate::ops::io_error(error, "write", "the file"))
     }
 
+    /// The file's bytes to the disk, so a rename after it never sees a half-written file.
+    pub async fn sync(&self, id: u64) -> Result<(), OpError> {
+        let slot = self.get(id)?;
+        let mut resource = slot.lock().await;
+
+        let synced = match &mut *resource {
+            Resource::File(file) => file.sync_all().await,
+            _ => return Err(OpError::new("EBADF", "EBADF: that cannot be synced")),
+        };
+
+        synced.map_err(|error| crate::ops::io_error(error, "sync", "the file"))
+    }
+
     /// Waits for a child to end: `{ code, signal }`.
     pub async fn wait_child(&self, id: u64) -> Result<nerv_engine::Value, OpError> {
         let slot = self.get(id)?;

@@ -34,6 +34,7 @@ pub fn start(
 
     let future: OpFuture = match name {
         "fs.open" => Box::pin(open(resources, args.string(0)?, open_options(&mut args)?)),
+        "fs.sync" => Box::pin(sync(resources, args.id(0)?)),
         "res.read" => Box::pin(read(
             resources,
             args.id(0)?,
@@ -892,6 +893,13 @@ async fn read_all(resources: Arc<Resources>, id: u64) -> Result<Value, OpError> 
 
 async fn write(resources: Arc<Resources>, id: u64, bytes: Vec<u8>) -> Result<Value, OpError> {
     resources.write(id, bytes).await?;
+
+    Ok(Value::Undefined)
+}
+
+/// The file's bytes to the disk, as `FileHandle.sync` does in Node.
+async fn sync(resources: Arc<Resources>, id: u64) -> Result<Value, OpError> {
+    resources.sync(id).await?;
 
     Ok(Value::Undefined)
 }
