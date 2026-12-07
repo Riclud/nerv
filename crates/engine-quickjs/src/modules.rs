@@ -5,7 +5,7 @@ use std::rc::Rc;
 use nerv_engine::Modules;
 use rquickjs::loader::{ImportAttributes, Loader, Resolver};
 use rquickjs::module::Declared;
-use rquickjs::{Ctx, Error, Module, Result};
+use rquickjs::{Ctx, Error, Module, Result, WriteOptions};
 
 pub struct HostResolver(Rc<dyn Modules>);
 
@@ -106,7 +106,24 @@ impl Loader for HostLoader {
             .load(name)
             .map_err(|message| Error::new_loading_message(name, message))?;
 
-        declare(ctx, name, code, false)
+        // The runtime's own modules — built-ins and compiled sources — are
+        // parsed at every boot otherwise; the bytecode cache takes them out
+        // of the way once compiled, the same files script.rs keeps for
+        // CommonJS. The cache key carries the source, so an upgraded nerv
+        // reads nothing stale.
+        if let Some(bytecode) = self.0.bytecode(name, &code)
+            && let Ok(module) = unsafe { Module::load(ctx.clone(), &bytecode) }
+        {
+            return declare_meta(ctx, module, name, false);
+        }
+
+        let module = declare(ctx, name, code.clone(), false)?;
+
+        if let Ok(bytecode) = module.write(WriteOptions::default()) {
+            self.0.keep_bytecode(name, &code, &bytecode);
+        }
+
+        Ok(module)
     }
 }
 
@@ -120,6 +137,19 @@ pub fn declare<'js>(
     main: bool,
 ) -> Result<Module<'js, Declared>> {
     let module = Module::declare(ctx.clone(), name, code)?;
+
+    declare_meta(ctx, module, name, main)
+}
+
+/// The `import.meta` of a module: `url` (a file:// URL for files) and `main`,
+/// true only for the module nerv was asked to run; a file also has its
+/// `filename` and `dirname` (and Bun's `path`, `dir` and `file`).
+fn declare_meta<'js>(
+    ctx: &Ctx<'js>,
+    module: Module<'js, Declared>,
+    name: &str,
+    main: bool,
+) -> Result<Module<'js, Declared>> {
     let meta = module.meta()?;
 
     meta.set("url", url_of(name))?;
