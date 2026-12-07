@@ -86,6 +86,41 @@ export const beforeAll = hook("beforeAll")
 
 export const afterAll = hook("afterAll")
 
+// A method spy: stands in for `object[name]`, counts its calls and runs what
+// mockImplementation gives it. mockRestore puts the original back.
+export const spyOn = (object, name) => {
+  if (object === null || (typeof object !== "object" && typeof object !== "function"))
+    throw new TypeError("spyOn needs an object")
+
+  if (typeof object[name] !== "function")
+    throw new TypeError(`spyOn: ${inspect(name)} is not a function`)
+
+  const original = object[name]
+  const calls = []
+  let standIn = null
+
+  const mock = (...args) => {
+    calls.push(args)
+
+    return standIn ? standIn(...args) : undefined
+  }
+
+  mock.calls = calls
+  mock.mockImplementation = (fn) => {
+    standIn = fn
+
+    return mock
+  }
+  mock.mockReturnValue = (value) => mock.mockImplementation(() => value)
+  mock.mockRestore = () => {
+    object[name] = original
+  }
+
+  object[name] = mock
+
+  return mock
+}
+
 const show = (value) => inspect(value)
 
 const isObject = (value) => typeof value === "object" && value !== null
