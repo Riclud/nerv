@@ -136,3 +136,18 @@ test("a different type keeps the children and patches the own fields", () => {
 
   expect(apply(before, ui.diff(before, after))).toEqual(after)
 })
+
+test("the cached path diffs against the tree the engine kept", () => {
+  if (!ui) return
+
+  const before = [node("/a", {}, [node("/a/x", { t: 1 }), node("/a/y", { t: 2 })], "row")]
+  const after = [node("/a", {}, [node("/a/y", { t: 2 }), node("/a/x", { t: 9 })], "row")]
+
+  // First call caches `after`; the next call passes it back as `previous`,
+  // the way the app's runtime does between rerenders.
+  ui.diff(before, after)
+
+  const later = [node("/a", {}, [node("/a/y", { t: 2 }), node("/a/x", { t: 5 })], "row")]
+
+  expect(apply(after, ui.diff(after, later))).toEqual(later)
+})
