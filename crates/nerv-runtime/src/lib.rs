@@ -15,6 +15,7 @@ mod resources;
 mod signals;
 mod sqlite;
 mod sys_info;
+mod tsconfig;
 mod typescript;
 mod urls;
 mod watch;

@@ -7,18 +7,12 @@ import { createRuntime } from "./core.ts"
 import { loadManifestFromDisk } from "./manifest.ts"
 import { runtimeInfo } from "./protocol.ts"
 import { createStdioTransport } from "./stdio.ts"
-import { MIN_BUN, bunVersionCompatible } from "./version.ts"
 
 const keepAlive = setInterval(() => {}, 1 << 30)
 
 void keepAlive
 
 const info = runtimeInfo()
-
-if (info.name === "bun" && !bunVersionCompatible(info.version)) {
-  console.error(`[pulsar] Bun ${info.version} is too old; Pulsar requires Bun >= ${MIN_BUN}`)
-  process.exit(1)
-}
 
 const transport = createStdioTransport()
 const platform = createBunPlatform()

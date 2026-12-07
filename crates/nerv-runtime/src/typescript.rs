@@ -12,6 +12,8 @@ use oxc::span::SourceType;
 use oxc::transformer::{TransformOptions, Transformer};
 use oxc_sourcemap::SourceMap;
 
+use crate::tsconfig;
+
 pub struct Compiled {
     pub code: String,
     pub map: SourceMap<'static>,
@@ -36,8 +38,18 @@ pub fn compile(path: &Path, source: &str) -> Result<Compiled, String> {
 
     check(path, source, semantic.diagnostics)?;
 
-    // The default options only remove TypeScript; modern syntax goes to QuickJS untouched.
-    let options = TransformOptions::default();
+    // The default options only remove TypeScript; modern syntax goes to QuickJS
+    // untouched. JSX follows the project's tsconfig: an app written for Pulsar
+    // imports its own jsx-runtime, not React's.
+    let mut options = TransformOptions::default();
+    let settings = tsconfig::jsx(tsconfig::find(path).as_ref());
+
+    options.jsx.runtime = settings.runtime;
+    options.jsx.import_source = settings.import_source;
+    options.jsx.pragma = settings.pragma;
+    options.jsx.pragma_frag = settings.pragma_frag;
+    options.jsx.development = settings.development;
+
     let transformed = Transformer::new(&allocator, path, &options)
         .build_with_scoping(semantic.semantic.into_scoping(), &mut program);
 
