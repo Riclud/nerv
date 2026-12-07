@@ -218,6 +218,7 @@ version = "0.1.0"
 dependencies = [
  "nerv-engine",
  "rquickjs",
+ "serde_json",
 ]
 
 [[package]]
