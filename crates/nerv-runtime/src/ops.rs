@@ -344,6 +344,7 @@ impl SyncOps for Host {
 
         match name {
             "process.args" => Ok(strings(&self.args)),
+            "ui.diff" => crate::ui::diff(args.take(0), args.take(1)),
             "process.execPath" => Ok(path_value(&self.exec_path)),
             "process.scriptPath" => Ok(path_value(&self.script_path)),
             "process.env" => Ok(environment()),

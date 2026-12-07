@@ -1,6 +1,9 @@
 import { lazyGlobals } from "nerv:internal/globals"
 import { importSync } from "nerv:internal/script"
 
+// The UI diff runs in Rust; an app's SDK finds it at globalThis.__nervUi.
+import "nerv:ui"
+
 // fetch is compiled on first use, so a script without network pays nothing for it.
 lazyGlobals("nerv:internal/fetch", ["fetch", "Headers", "Request", "Response"])
 

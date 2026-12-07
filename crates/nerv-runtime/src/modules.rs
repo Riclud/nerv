@@ -19,6 +19,7 @@ const BUILTINS: &[(&str, &str)] = &[
     ("nerv:fetch", include_str!("js/fetch-public.js")),
     ("nerv:http", include_str!("js/http.js")),
     ("nerv:sqlite", include_str!("js/sqlite.js")),
+    ("nerv:ui", include_str!("js/ui.js")),
     ("nerv:internal/fetch", include_str!("js/fetch.js")),
     (
         "nerv:internal/performance",
