@@ -4,6 +4,15 @@ A JavaScript and TypeScript runtime in Rust: QuickJS-ng through rquickjs, TypeSc
 stripped by oxc. It grows toward the center of the stack: the runtime under Pulsar apps,
 the server side, sync and storage.
 
+The runtime under Pulsar apps already lives here:
+[packages/pulsar-runtime](packages/pulsar-runtime) holds the engine-side half
+of Pulsar — the host protocol and framing, the stdio and embedded QuickJS
+transports, the platform adapters and the capability implementations, with
+their tests. It imports the app-facing SDK as `pulsar`, which Pulsar's
+checkout provides through a `node_modules` link (`PULSAR_NERV_ROOT` names the
+checkout from Pulsar's side, default a sibling directory). Tests run under
+both engines: `bun test packages/pulsar-runtime`, or `nerv test packages/pulsar-runtime`.
+
 How it grows: [docs/plan.md](docs/plan.md).
 
 ## Using it

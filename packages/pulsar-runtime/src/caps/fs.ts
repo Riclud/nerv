@@ -1,5 +1,5 @@
 import type { Platform } from "../platform.ts"
-import type { CapRegistry } from "./types.ts"
+import type { CapRegistry } from "pulsar"
 
 /** Filesystem capabilities backed by a Platform implementation. */
 export const createFsCaps = (platform: Platform): CapRegistry => ({

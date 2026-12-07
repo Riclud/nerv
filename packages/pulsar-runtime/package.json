@@ -7,9 +7,14 @@
   "type": "module",
   "exports": {
     ".": "./src/runtime/main.ts",
-    "./platform": "./src/platform.ts"
+    "./core": "./src/runtime/core.ts",
+    "./framing": "./src/runtime/framing.ts",
+    "./stdio": "./src/runtime/stdio.ts",
+    "./platform": "./src/platform.ts",
+    "./quickjs-transport": "./src/runtime/quickjs_transport.ts",
+    "./quickjs-platform": "./src/platform/quickjs.ts"
   },
-  "peerDependencies": {
-    "pulsar": "*"
+  "devDependencies": {
+    "@types/bun": "latest"
   }
 }

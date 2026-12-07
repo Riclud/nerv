@@ -11,6 +11,8 @@ crates/
   nerv-runtime/    event loop, ops, the nerv:* modules
   nerv-engine/     a thin engine trait
   engine-quickjs/  the trait on rquickjs and QuickJS-ng
+packages/
+  pulsar-runtime/  the engine-side runtime of Pulsar apps, moved out of Pulsar
 ```
 
 The engine trait starts thin: run a module, call a function, make a promise. What else
@@ -57,6 +59,12 @@ needs abstracting shows up once there is a second engine, not before.
     the TypeScript compiler imports in 0.23 s instead of 0.52), and a look at what ARK's
     hash search spends.
 16. **The ARK server.** ARK's core behind `nerv:http`, on the machine with the disk.
+17. **The runtime under Pulsar, in this repo.** The engine-side half of Pulsar
+    (protocol, transports, platform adapters, capabilities) moved here as
+    `packages/pulsar-runtime`; Pulsar keeps the host, the SDK and the CLI. The
+    package's tests run under `nerv test`, which is what fills this runtime's
+    gaps for Pulsar: `spyOn` in `nerv:test`, write-mode `fs.promises.open` with
+    `FileHandle.sync` were its first two.
 
 From the first day:
 
