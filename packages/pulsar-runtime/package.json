@@ -1,0 +1,15 @@
+{
+  "name": "pulsar-runtime",
+  "version": "2.2.1",
+  "description": "The engine-side runtime of Pulsar apps: the host protocol, transports, platform adapters and capability implementations",
+  "author": "Riclud",
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    ".": "./src/runtime/main.ts",
+    "./platform": "./src/platform.ts"
+  },
+  "peerDependencies": {
+    "pulsar": "*"
+  }
+}
