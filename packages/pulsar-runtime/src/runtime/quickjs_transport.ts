@@ -36,6 +36,8 @@ export const createEmbeddedTransport = (): Transport => {
 
     send: (message) => __pulsarSend(JSON.stringify(message)),
 
+    sendRaw: (text) => __pulsarSend(text),
+
     sendBinary: (streamId, data) => {
       const buffer = (data.buffer as ArrayBuffer).slice(data.byteOffset, data.byteOffset + data.byteLength)
 
