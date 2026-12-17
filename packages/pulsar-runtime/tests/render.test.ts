@@ -136,4 +136,26 @@ describe("the render path", () => {
       previous = tree
     }
   })
+
+  test("writes values as JSON.stringify does", () => {
+    if (!nervUi?.render) {
+      expect(nervUi?.render).toBeUndefined()
+
+      return
+    }
+
+    const props = {
+      numbers: [1e21, 1e-7, 2 ** 60, -0, NaN, Infinity, 1.5e-300],
+      when: new Date(0),
+      text: "a\ud800b",
+      deep: { big: 1234567890123456789, small: 0.1 + 0.2 },
+    }
+
+    const nodes = [Text({ ...props } as never)]
+
+    const answer = nervUi.render("tricky", nodes)
+
+    expect(answer?.kind).toBe("full")
+    expect(JSON.parse(answer!.text)).toEqual(JSON.parse(JSON.stringify(serialize(nodes as UiNode[]))))
+  })
 })

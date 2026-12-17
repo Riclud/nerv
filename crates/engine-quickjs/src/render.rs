@@ -6,7 +6,7 @@
 
 use std::sync::{LazyLock, Mutex};
 
-use rquickjs::{Ctx, Value};
+use rquickjs::{function::This, Ctx, Value};
 use serde_json::{json, Value as Json};
 use std::collections::HashMap;
 
@@ -188,6 +188,7 @@ struct Fields {
     events: rquickjs::qjs::JSAtom,
     children: rquickjs::qjs::JSAtom,
     props: rquickjs::qjs::JSAtom,
+    to_json: rquickjs::qjs::JSAtom,
 }
 
 impl Fields {
@@ -206,6 +207,7 @@ impl Fields {
             events: atom("events"),
             children: atom("children"),
             props: atom("props"),
+            to_json: atom("toJSON"),
         }
     }
 }
@@ -214,19 +216,23 @@ impl Drop for Fields {
     fn drop(&mut self) {
         // SAFETY: the atoms are ours, from this context.
         unsafe {
-            for atom in [self.id, self.type_, self.slots, self.events, self.children, self.props] {
+            for atom in [
+                self.id,
+                self.type_,
+                self.slots,
+                self.events,
+                self.children,
+                self.props,
+                self.to_json,
+            ] {
                 rquickjs::qjs::JS_FreeAtom(self.ctx, atom);
             }
         }
     }
 }
 
-/// A JSON string from UTF-8 bytes: quotes, backslashes and control
-/// characters are what JSON cannot take bare. Invalid bytes are replaced.
-fn push_json_bytes(bytes: &[u8], out: &mut String) {
-    out.push('"');
-
-    for c in String::from_utf8_lossy(bytes).chars() {
+fn push_escaped_chars(text: &str, out: &mut String) {
+    for c in text.chars() {
         match c {
             '"' => out.push_str("\\\""),
             '\\' => out.push_str("\\\\"),
@@ -239,6 +245,49 @@ fn push_json_bytes(bytes: &[u8], out: &mut String) {
             c => out.push(c),
         }
     }
+}
+
+/// A JSON string from the engine's bytes: quotes, backslashes and control
+/// characters are escaped, a lone surrogate (which the engine keeps as
+/// WTF-8) becomes its `\u` escape as `JSON.stringify` writes it, and only
+/// truly invalid bytes are replaced.
+fn push_json_bytes(bytes: &[u8], out: &mut String) {
+    out.push('"');
+
+    let mut index = 0;
+
+    while index < bytes.len() {
+        let rest = &bytes[index..];
+
+        match std::str::from_utf8(rest) {
+            Ok(text) => {
+                push_escaped_chars(text, out);
+
+                break;
+            }
+            Err(error) => {
+                let valid = error.valid_up_to();
+
+                push_escaped_chars(std::str::from_utf8(&rest[..valid]).unwrap_or(""), out);
+
+                index += valid;
+
+                let rest = &bytes[index..];
+
+                if rest.len() >= 3 && rest[0] == 0xED && (0xA0..=0xBF).contains(&rest[1]) && (0x80..=0xBF).contains(&rest[2]) {
+                    let code = 0xD000 | ((u32::from(rest[1]) & 0x3F) << 6) | (u32::from(rest[2]) & 0x3F);
+
+                    out.push_str(&format!("\\u{code:04x}"));
+                    index += 3;
+
+                    continue;
+                }
+
+                out.push('\u{FFFD}');
+                index += error.error_len().unwrap_or(rest.len()).max(1);
+            }
+        }
+    }
 
     out.push('"');
 }
@@ -248,13 +297,19 @@ fn push_escaped(text: &str, out: &mut String) {
     push_json_bytes(text.as_bytes(), out);
 }
 
-/// A number the way `JSON.stringify` prints it.
+/// A number the way `JSON.stringify` prints it: the non-finite ones are null.
 fn push_number(number: f64, out: &mut String) {
+    if number.is_nan() || number.is_infinite() {
+        out.push_str("null");
+
+        return;
+    }
+
     out.push_str(&format_number(number));
 }
 
 /// A value as `JSON.stringify` would write it, straight from the engine.
-fn value_raw<'js>(ctx: &Ctx<'js>, value: &Value<'js>, depth: usize, out: &mut String) {
+fn value_raw<'js>(ctx: &Ctx<'js>, value: &Value<'js>, depth: usize, out: &mut String, fields: &Fields) {
     if depth > MAX_DEPTH || dropped(value) || value.is_null() {
         out.push_str("null");
 
@@ -299,6 +354,41 @@ fn value_raw<'js>(ctx: &Ctx<'js>, value: &Value<'js>, depth: usize, out: &mut St
         return;
     }
 
+    // `JSON.stringify` hands an object with `toJSON` (a Date above all) over
+    // to it first, and writes what it answers.
+    if let Some(object) = value.as_object() {
+        // SAFETY: the atom lives for the whole render, and the value is owned.
+        let raw = unsafe { rquickjs::qjs::JS_GetProperty(ctx.as_raw().as_ptr(), object.as_raw(), fields.to_json) };
+
+        if raw.tag == i64::from(rquickjs::qjs::JS_TAG_EXCEPTION) {
+            ctx.catch();
+
+            out.push_str("null");
+
+            return;
+        }
+
+        // SAFETY: the value is owned, from this context.
+        let hook = unsafe { Value::from_raw(ctx.clone(), raw) };
+
+        if let Some(call) = hook.as_function() {
+            match call.call::<_, Value>((This(object.clone()),)) {
+                Ok(replaced) => {
+                    value_raw(ctx, &replaced, depth + 1, out, fields);
+
+                    return;
+                }
+                Err(_) => {
+                    ctx.catch();
+
+                    out.push_str("null");
+
+                    return;
+                }
+            }
+        }
+    }
+
     if let Some(array) = value.as_array() {
         out.push('[');
 
@@ -308,7 +398,7 @@ fn value_raw<'js>(ctx: &Ctx<'js>, value: &Value<'js>, depth: usize, out: &mut St
             }
 
             match array.get::<Value>(index) {
-                Ok(item) => value_raw(ctx, &item, depth + 1, out),
+                Ok(item) => value_raw(ctx, &item, depth + 1, out, fields),
                 Err(_) => out.push_str("null"),
             }
         }
@@ -350,7 +440,7 @@ fn value_raw<'js>(ctx: &Ctx<'js>, value: &Value<'js>, depth: usize, out: &mut St
         out.push(':');
 
         match &item {
-            Some(value) => value_raw(ctx, value, depth + 1, out),
+            Some(value) => value_raw(ctx, value, depth + 1, out, fields),
             None => out.push_str("null"),
         }
     }
@@ -358,18 +448,34 @@ fn value_raw<'js>(ctx: &Ctx<'js>, value: &Value<'js>, depth: usize, out: &mut St
     out.push('}');
 }
 
+/// A number the way `String(number)` prints it: plain digits between 1e-6
+/// and 1e21, an exponent outside that, and the named values for the rest.
 fn format_number(number: f64) -> String {
-    if number.is_nan() || number.is_infinite() {
-        return String::from("null");
+    if number.is_nan() {
+        return String::from("NaN");
     }
 
-    // The integer fast path stops below 2^63: past it the cast saturates and
-    // the plain digits Rust prints are the right ones anyway.
-    if number.fract() == 0.0 && number.abs() < 9.2e18 {
-        return format!("{}", number as i64);
+    if number == 0.0 {
+        return String::from("0");
     }
 
-    format!("{}", number)
+    if number.is_infinite() {
+        return String::from(if number > 0.0 { "Infinity" } else { "-Infinity" });
+    }
+
+    let abs = number.abs();
+
+    // Rust prints the shortest form that round-trips, the same digits JS
+    // picks; only the notation differs, so the plain range is already equal.
+    if (1e-6..1e21).contains(&abs) {
+        return format!("{number}");
+    }
+
+    let text = format!("{number:e}");
+    let (mantissa, exponent) = text.split_once('e').unwrap_or((&text, "0"));
+    let sign = if exponent.starts_with('-') { "" } else { "+" };
+
+    format!("{mantissa}e{sign}{exponent}")
 }
 
 /// The node's serialized text, written straight from the engine's values.
@@ -448,7 +554,7 @@ fn write_node<'js>(
     let children = field(fields.children);
 
     text.push_str("{\"id\":");
-    text.push_str(&format_number(id));
+    push_number(id, text);
     text.push_str(",\"type\":");
     push_escaped(&type_text, text);
     text.push_str(",\"props\":{");
@@ -506,7 +612,7 @@ fn write_node<'js>(
             push_json_bytes(&bytes, text);
             text.push(':');
 
-            value_raw(ctx, &item, depth + 1, text);
+            value_raw(ctx, &item, depth + 1, text, fields);
         }
     }
 
@@ -827,7 +933,17 @@ pub fn render<'js>(ctx: &Ctx<'js>, label: &str, nodes: &Value<'js>) -> Option<(S
 
     // The cache and the diff read the parsed text: a serde parse of the walk's
     // own output costs far less than building a second graph while walking.
-    let next: Json = serde_json::from_str(&text).ok()?;
+    // Its one gap is a lone surrogate, which the host's JSON takes and strict
+    // serde does not: that text goes out as a full tree, and the cache drops
+    // so the next render cannot diff against a stale one.
+    let next: Json = match serde_json::from_str(&text) {
+        Ok(next) => next,
+        Err(_) => {
+            PREVIOUS.lock().expect("the render cache locks").remove(label);
+
+            return Some((String::from("full"), text));
+        }
+    };
 
     let mut cache = PREVIOUS.lock().expect("the render cache locks");
 
