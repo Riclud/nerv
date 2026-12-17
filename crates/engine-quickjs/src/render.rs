@@ -178,6 +178,49 @@ impl Drop for RawEntries<'_> {
     }
 }
 
+/// The node field atoms, interned once per render instead of per node: every
+/// node reads the same names, and an atom lives until it is freed.
+struct Fields {
+    ctx: *mut rquickjs::qjs::JSContext,
+    id: rquickjs::qjs::JSAtom,
+    type_: rquickjs::qjs::JSAtom,
+    slots: rquickjs::qjs::JSAtom,
+    events: rquickjs::qjs::JSAtom,
+    children: rquickjs::qjs::JSAtom,
+    props: rquickjs::qjs::JSAtom,
+}
+
+impl Fields {
+    fn new(ctx: &Ctx<'_>) -> Self {
+        let raw = ctx.as_raw().as_ptr();
+        let atom = |name: &str| {
+            // SAFETY: the atom is freed in Drop, from the same context.
+            unsafe { rquickjs::qjs::JS_NewAtomLen(raw, name.as_ptr().cast(), name.len() as u64) }
+        };
+
+        Self {
+            ctx: raw,
+            id: atom("id"),
+            type_: atom("type"),
+            slots: atom("slots"),
+            events: atom("events"),
+            children: atom("children"),
+            props: atom("props"),
+        }
+    }
+}
+
+impl Drop for Fields {
+    fn drop(&mut self) {
+        // SAFETY: the atoms are ours, from this context.
+        unsafe {
+            for atom in [self.id, self.type_, self.slots, self.events, self.children, self.props] {
+                rquickjs::qjs::JS_FreeAtom(self.ctx, atom);
+            }
+        }
+    }
+}
+
 /// A JSON string from UTF-8 bytes: quotes, backslashes and control
 /// characters are what JSON cannot take bare. Invalid bytes are replaced.
 fn push_json_bytes(bytes: &[u8], out: &mut String) {
@@ -330,10 +373,11 @@ fn format_number(number: f64) -> String {
 }
 
 /// The node's serialized text, written straight from the engine's values.
-#[allow(clippy::needless_pass_by_value)]
+#[allow(clippy::needless_pass_by_value, clippy::too_many_arguments)]
 fn write_node<'js>(
     ctx: &Ctx<'js>,
     node: &Value<'js>,
+    fields: &Fields,
     parent_path: &str,
     parent: Option<(&str, Option<&[String]>, Option<&[String]>)>,
     index: usize,
@@ -350,19 +394,12 @@ fn write_node<'js>(
     let mut events: Option<Value> = None;
     let mut key: Option<String> = None;
     let mut item_keys: Option<Vec<String>> = None;
-    let mut props_text = String::new();
-    let mut props_first = true;
 
     // The node-level fields are fixed; direct reads skip the per-node
     // property table and its atoms, which the arbitrary props still need.
-    let field = |name: &str| -> Option<Value> {
-        // SAFETY: the atom is owned; freed after the read.
-        let value = unsafe {
-            let atom = rquickjs::qjs::JS_NewAtomLen(ctx.as_raw().as_ptr(), name.as_ptr().cast(), name.len() as u64);
-            let value = rquickjs::qjs::JS_GetProperty(ctx.as_raw().as_ptr(), node.as_raw(), atom);
-            rquickjs::qjs::JS_FreeAtom(ctx.as_raw().as_ptr(), atom);
-            value
-        };
+    let field = |atom: rquickjs::qjs::JSAtom| -> Option<Value> {
+        // SAFETY: the atom lives for the whole render, and the value is owned.
+        let value = unsafe { rquickjs::qjs::JS_GetProperty(ctx.as_raw().as_ptr(), node.as_raw(), atom) };
 
         if value.tag == i64::from(rquickjs::qjs::JS_TAG_EXCEPTION) {
             ctx.catch();
@@ -381,15 +418,15 @@ fn write_node<'js>(
         Some(owned)
     };
 
-    if let Some(value) = field("id") {
+    if let Some(value) = field(fields.id) {
         id = value.as_number().unwrap_or(0f64);
     }
 
-    if let Some(value) = field("type") {
+    if let Some(value) = field(fields.type_) {
         type_text = value.as_string().and_then(|text| text.to_string().ok()).unwrap_or_default();
     }
 
-    if let Some(value) = field("slots") {
+    if let Some(value) = field(fields.slots) {
         slots = value.as_array().and_then(|array| {
             array
                 .iter::<Value>()
@@ -404,13 +441,21 @@ fn write_node<'js>(
         });
     }
 
-    if let Some(value) = field("events") {
+    if let Some(value) = field(fields.events) {
         events = Some(value);
     }
 
-    let children = field("children");
+    let children = field(fields.children);
 
-    if let Some(props_value) = field("props") {
+    text.push_str("{\"id\":");
+    text.push_str(&format_number(id));
+    text.push_str(",\"type\":");
+    push_escaped(&type_text, text);
+    text.push_str(",\"props\":{");
+
+    let mut props_first = true;
+
+    if let Some(props_value) = field(fields.props) {
         let Some(props) = RawEntries::of(ctx, &props_value) else { return None };
 
         for prop in 0..props.len() {
@@ -453,15 +498,15 @@ fn write_node<'js>(
             }
 
             if !props_first {
-                props_text.push(',');
+                text.push(',');
             }
 
             props_first = false;
 
-            push_json_bytes(&bytes, &mut props_text);
-            props_text.push(':');
+            push_json_bytes(&bytes, text);
+            text.push(':');
 
-            value_raw(ctx, &item, depth + 1, &mut props_text);
+            value_raw(ctx, &item, depth + 1, text);
         }
     }
 
@@ -476,12 +521,6 @@ fn write_node<'js>(
 
     let path = format!("{parent_path}/{segment}");
 
-    text.push_str("{\"id\":");
-    text.push_str(&format_number(id));
-    text.push_str(",\"type\":");
-    push_escaped(&type_text, text);
-    text.push_str(",\"props\":{");
-    text.push_str(&props_text);
     text.push_str("},\"path\":");
     push_escaped(&path, text);
 
@@ -503,7 +542,7 @@ fn write_node<'js>(
 
             let info = (type_text.as_str(), item_keys.as_deref(), slots.as_deref());
 
-            write_node(ctx, &child, &path, Some(info), index, depth + 1, text)?;
+            write_node(ctx, &child, fields, &path, Some(info), index, depth + 1, text)?;
         }
 
         text.push(']');
@@ -773,6 +812,7 @@ pub fn render<'js>(ctx: &Ctx<'js>, label: &str, nodes: &Value<'js>) -> Option<(S
 
     let roots: Vec<Value<'js>> = roots.iter::<Value<'js>>().collect::<Result<Vec<_>, _>>().ok()?;
 
+    let fields = Fields::new(ctx);
     let mut text = String::from("[");
 
     for (index, root) in roots.iter().enumerate() {
@@ -780,7 +820,7 @@ pub fn render<'js>(ctx: &Ctx<'js>, label: &str, nodes: &Value<'js>) -> Option<(S
             text.push(',');
         }
 
-        write_node(ctx, root, "", None, index, 0, &mut text)?;
+        write_node(ctx, root, &fields, "", None, index, 0, &mut text)?;
     }
 
     text.push(']');
@@ -789,9 +829,11 @@ pub fn render<'js>(ctx: &Ctx<'js>, label: &str, nodes: &Value<'js>) -> Option<(S
     // own output costs far less than building a second graph while walking.
     let next: Json = serde_json::from_str(&text).ok()?;
 
-    let previous = PREVIOUS.lock().expect("the render cache locks").get(label).cloned();
+    let mut cache = PREVIOUS.lock().expect("the render cache locks");
 
-    let (kind, out) = match previous.as_ref().and_then(|previous| diff_trees(previous, &next)) {
+    // The diff borrows the cached tree in place: a render must not clone the
+    // whole previous tree just to compare it.
+    let (kind, out) = match cache.get(label).and_then(|previous| diff_trees(previous, &next)) {
         Some(patches) => {
             let patch_text = serde_json::to_string(&patches).ok()?;
 
@@ -804,10 +846,7 @@ pub fn render<'js>(ctx: &Ctx<'js>, label: &str, nodes: &Value<'js>) -> Option<(S
         None => ("full", text),
     };
 
-    PREVIOUS
-        .lock()
-        .expect("the render cache locks")
-        .insert(label.to_string(), next);
+    cache.insert(label.to_string(), next);
 
     Some((kind.to_string(), out))
 }
