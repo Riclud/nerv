@@ -5,7 +5,9 @@ export const createStdioTransport = (): Transport => {
   let messageHandler: ((message: unknown) => void) | null = null
   let dataHandler: ((streamId: number, data: Uint8Array) => void) | null = null
   let closeHandler: (() => void) | null = null
-  let buffer: Uint8Array = Buffer.alloc(0)
+  const parts: Buffer[] = []
+  let buffered = 0
+  let broken = false
   let started = false
 
   const send = (message: unknown): void => {
@@ -30,24 +32,45 @@ export const createStdioTransport = (): Transport => {
     }
   }
 
+  const view = (): Buffer => {
+    if (parts.length === 1) return parts[0]!
+
+    const all = Buffer.concat(parts, buffered)
+
+    parts.length = 0
+    parts.push(all)
+
+    return all
+  }
+
+  const skip = (count: number): void => {
+    const rest = view().subarray(count)
+
+    parts.length = 0
+    parts.push(rest)
+    buffered = rest.byteLength
+  }
+
   const drain = (): void => {
-    while (buffer.byteLength >= 5) {
-      const buf = buffer as Buffer
+    while (buffered >= 5) {
+      const buf = view()
       const type = buf[0]!
       const length = buf.readUInt32LE(1)
 
       if (length > MAX_FRAME) {
-        buffer = Buffer.alloc(0)
+        broken = true
+        parts.length = 0
+        buffered = 0
         closeHandler?.()
 
         return
       }
 
-      if (buf.byteLength < 5 + length) return
+      if (buffered < 5 + length) return
 
       const payload = buf.subarray(5, 5 + length)
 
-      buffer = buf.subarray(5 + length)
+      skip(5 + length)
 
       if (type === FRAME_CONTROL) receiveControl(payload)
       else if (type === FRAME_DATA && payload.byteLength >= 4)
@@ -61,7 +84,10 @@ export const createStdioTransport = (): Transport => {
     started = true
 
     process.stdin.on("data", (chunk: Buffer) => {
-      buffer = buffer.byteLength === 0 ? chunk : Buffer.concat([buffer, chunk])
+      if (broken) return
+
+      parts.push(chunk)
+      buffered += chunk.byteLength
       drain()
     })
     process.stdin.on("end", () => closeHandler?.())
