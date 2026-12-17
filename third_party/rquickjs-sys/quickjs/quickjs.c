@@ -36603,6 +36603,33 @@ static __exception int resolve_labels(JSContext *ctx, JSFunctionDef *s)
             goto no_change;
 
         case OP_push_i32:
+            /* fold two integer constants: i32(a) i32(b) add -> i32(a + b) */
+            if (pos_next + 5 < bc_len && bc_buf[pos_next] == OP_push_i32) {
+                const int other = get_i32(bc_buf + pos_next + 1);
+                const int binop = bc_buf[pos_next + 5];
+                int64_t folded = 0;
+                bool fits = true;
+
+                switch (binop) {
+                case OP_add: folded = (int64_t)val + other; break;
+                case OP_sub: folded = (int64_t)val - other; break;
+                case OP_mul: folded = (int64_t)val * other; break;
+                case OP_and: folded = val & other; break;
+                case OP_or:  folded = val | other; break;
+                case OP_xor: folded = val ^ other; break;
+                case OP_shl: folded = (int32_t)((uint32_t)val << (other & 31)); break;
+                case OP_sar: folded = val >> (other & 31); break;
+                default: fits = false; break;
+                }
+
+                /* Only an exact int32 answer: a sum that leaves the range is a double in JS. */
+                if (fits && folded >= INT32_MIN && folded <= INT32_MAX) {
+                    add_pc2line_info(s, bc_out.size, line_num, col_num);
+                    push_short_int(&bc_out, (int)folded);
+                    pos_next += 5 + 1;
+                    break;
+                }
+            }
             /* transform i32(val) neg -> i32(-val) */
             val = get_i32(bc_buf + pos + 1);
             if ((val != INT32_MIN && val != 0)
