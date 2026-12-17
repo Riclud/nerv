@@ -59,21 +59,21 @@ fn is_same(left: &Value, right: &Value) -> bool {
     }
 }
 
-/// The `JSON.stringify` fallback of `sameOwnProps`: equal while `undefined`
-/// entries are skipped, in objects and arrays alike, and NaN reads as null.
+/// The `JSON.stringify` fallback of `sameOwnProps`: equal while the entries
+/// JSON drops are skipped, in objects and arrays alike, and everything it
+/// writes as null reads as null.
 fn json_same(left: &Value, right: &Value) -> bool {
+    let nullish = |value: &Value| {
+        matches!(value, Value::Undefined | Value::Null)
+            || matches!(value, Value::Number(n) if n.is_nan() || n.is_infinite())
+    };
+
+    if nullish(left) || nullish(right) {
+        return nullish(left) && nullish(right);
+    }
+
     match (left, right) {
-        (Value::Undefined, Value::Undefined) => true,
-        (Value::Undefined, _) | (_, Value::Undefined) => false,
-        (Value::Null, Value::Null) => true,
         (Value::Number(x), Value::Number(y)) => {
-            let dead = |n: f64| n.is_nan() || n.is_infinite();
-
-            // `NaN` and the infinities all print as null.
-            if dead(*x) || dead(*y) {
-                return dead(*x) && dead(*y);
-            }
-
             x.to_bits() == y.to_bits() || (x.abs() == 0.0 && y.abs() == 0.0)
         }
         (Value::Array(a), Value::Array(b)) => {
@@ -175,9 +175,9 @@ fn keyed_child_ops(previous: &Value, next: &Value) -> Option<ChildOps> {
     }
 
     let before = children_by_path(before_children)?;
-    let after: Vec<String> = after_children.iter().map(|child| path_of(child).to_string()).collect();
+    let after = children_by_path(after_children)?;
 
-    let in_after = |path: &str| after.iter().any(|seen| seen == path);
+    let in_after = |path: &str| after.iter().any(|(seen, _)| seen == path);
 
     // Past this many operations one full node is cheaper than the edits.
     let limit = std::cmp::max(16, after_children.len() >> 1);
@@ -219,12 +219,13 @@ fn keyed_child_ops(previous: &Value, next: &Value) -> Option<ChildOps> {
 
         // As `order.indexOf(path, index)`: not found reads as the last slot,
         // and `order` is thrown away after the loop, as in the SDK.
-        let at = order[index..]
-            .iter()
-            .position(|seen| seen == path)
-            .map_or(order.len() - 1, |found| index + found);
+        let found = order.get(index..).unwrap_or(&[]).iter().position(|seen| seen == path);
+        let at = found.map_or(order.len().saturating_sub(1), |found| index + found);
 
-        order.remove(at);
+        if at < order.len() {
+            order.remove(at);
+        }
+
         let at = index.min(order.len());
         order.insert(at, path.to_string());
         ops.push(move_patch(path, index));

@@ -4,6 +4,7 @@ mod console;
 mod control;
 mod globals;
 mod inspect;
+mod jsnum;
 mod modules;
 mod ops;
 mod rejections;

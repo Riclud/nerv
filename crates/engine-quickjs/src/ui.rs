@@ -6,6 +6,8 @@
 
 use rquickjs::{Ctx, Value};
 
+use crate::jsnum::format_number;
+
 const MAX_DEPTH: usize = 64;
 
 /// The five field names, interned once per diff, so reading a node never
@@ -104,21 +106,23 @@ fn is_same<'js>(left: &Value<'js>, right: &Value<'js>) -> bool {
     left.same_value(right)
 }
 
-/// The `JSON.stringify` fallback of `sameOwnProps`: equal while `undefined`
-/// entries are skipped, and `NaN` and the infinities all read as null.
+/// The `JSON.stringify` fallback of `sameOwnProps`: equal while the entries
+/// JSON drops are skipped, and everything it writes as null reads as null.
 fn json_same<'js>(left: &Value<'js>, right: &Value<'js>, depth: usize) -> bool {
     if depth > MAX_DEPTH {
         return false;
     }
 
-    let dead = |value: &Value<'_>| value.as_number().is_some_and(|n| n.is_nan() || n.is_infinite());
+    let nullish = |value: &Value<'_>| {
+        value.is_undefined()
+            || value.is_null()
+            || value.is_function()
+            || value.is_symbol()
+            || value.as_number().is_some_and(|n| n.is_nan() || n.is_infinite())
+    };
 
-    if left.is_undefined() || right.is_undefined() {
-        return left.is_undefined() && right.is_undefined();
-    }
-
-    if dead(left) || dead(right) {
-        return dead(left) && dead(right);
+    if nullish(left) || nullish(right) {
+        return nullish(left) && nullish(right);
     }
 
     if let (Some(a), Some(b)) = (left.as_array(), right.as_array()) {
@@ -144,17 +148,19 @@ fn props_json_same<'js>(
     b: &[(Value<'js>, Value<'js>)],
     depth: usize,
 ) -> bool {
-    let live = |entries: &[(Value, Value)]| entries.iter().filter(|(_, v)| !v.is_undefined()).count();
+    let dropped = |value: &Value<'_>| value.is_undefined() || value.is_function() || value.is_symbol();
+
+    let live = |entries: &[(Value, Value)]| entries.iter().filter(|(_, v)| !dropped(v)).count();
 
     if live(a) != live(b) {
         return false;
     }
 
     a.iter()
-        .filter(|(_, v)| !v.is_undefined())
+        .filter(|(_, v)| !dropped(v))
         .all(|(key, value)| {
             b.iter()
-                .any(|(k2, v2)| !v2.is_undefined() && key.strict_eq(k2) && json_same(value, v2, depth + 1))
+                .any(|(k2, v2)| !dropped(v2) && key.strict_eq(k2) && json_same(value, v2, depth + 1))
         })
 }
 
@@ -360,7 +366,8 @@ fn node_json<'js>(value: &Value<'js>, depth: usize, out: &mut String) {
         return;
     }
 
-    if value.is_undefined() || value.is_null() {
+    // JSON writes nothing for these, and null inside an array.
+    if value.is_undefined() || value.is_null() || value.is_function() || value.is_symbol() {
         out.push_str("null");
 
         return;
@@ -375,10 +382,8 @@ fn node_json<'js>(value: &Value<'js>, depth: usize, out: &mut String) {
     if let Some(number) = value.as_number() {
         if number.is_nan() || number.is_infinite() {
             out.push_str("null");
-        } else if number.fract() == 0.0 && number.abs() < 1e21 {
-            out.push_str(&format!("{}", number as i64));
         } else {
-            out.push_str(&format!("{}", number));
+            out.push_str(&format_number(number));
         }
 
         return;

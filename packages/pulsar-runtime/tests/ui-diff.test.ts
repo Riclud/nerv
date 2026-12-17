@@ -125,4 +125,19 @@ describe("the accelerated ui diff", () => {
       }
     }
   })
+
+  test("compares props as JSON.stringify does", () => {
+    if (!nervUi) {
+      expect(nervUi).toBeUndefined()
+
+      return
+    }
+
+    const node = (props: Record<string, unknown>) => [{ path: "/", type: "t", props }]
+
+    const left = node({ a: NaN, list: [undefined], gone: undefined })
+    const right = node({ a: null, list: [null] })
+
+    expect(nervUi.diff(left, right)).toEqual([])
+  })
 })
