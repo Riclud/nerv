@@ -31,6 +31,14 @@ const BREAK_LENGTH: usize = 80;
 /// Node's `compact` setting: up to this many levels of nesting may share one line.
 const COMPACT: usize = 3;
 
+/// The deepest nesting shown, whatever depth the caller asks for: `depth: null`
+/// must not turn into an unbounded Rust recursion.
+const MAX_DEPTH: usize = 64;
+
+/// A run of holes longer than this is one marker: checking every index of
+/// `new Array(2**32 - 1)` would take minutes.
+const MAX_HOLES: usize = 1000;
+
 const ARRAY_GROUPING_FROM: usize = 7;
 
 /// The text of `value` as `console.log` shows it inside another value: strings are quoted.
@@ -199,7 +207,7 @@ impl<'a, 'js> Inspector<'a, 'js> {
             return Ok(self.join(parts, level + 1));
         }
 
-        if level > self.depth {
+        if level > self.depth || self.seen.len() >= MAX_DEPTH {
             return Ok(depth_marker(&kind, constructor.as_deref()));
         }
 
@@ -242,7 +250,17 @@ impl<'a, 'js> Inspector<'a, 'js> {
         }
 
         let Some(text) = result.as_string() else {
-            return self.value(&result, level).map(Some);
+            if self.seen.len() >= MAX_DEPTH {
+                return Ok(None);
+            }
+
+            self.seen.push(object.clone());
+
+            let shown = self.value(&result, level);
+
+            self.seen.pop();
+
+            return shown.map(Some);
         };
 
         // Lines after the first line up with the entries around the object.
@@ -446,7 +464,7 @@ impl<'a, 'js> Inspector<'a, 'js> {
             if !self.owns(object, index)? {
                 let start = index;
 
-                while index < length && !self.owns(object, index)? {
+                while index < length && index - start < MAX_HOLES && !self.owns(object, index)? {
                     index += 1;
                 }
 
@@ -455,6 +473,10 @@ impl<'a, 'js> Inspector<'a, 'js> {
 
                 parts.entries.push(format!("<{holes} empty item{plural}>"));
                 numeric = false;
+
+                if holes == MAX_HOLES {
+                    break;
+                }
 
                 continue;
             }
