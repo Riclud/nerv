@@ -92,12 +92,15 @@ pub struct FileModules {
     commonjs: RefCell<HashSet<String>>,
     // Where compiled code is kept between runs; none when NERV_NO_CACHE=1 or there is no home.
     cache: Option<PathBuf>,
+    // Shipped with the app and read before the cache; PULSAR_BYTECODE_DIR names it.
+    bytecode_dir: Option<PathBuf>,
 }
 
 impl FileModules {
     pub fn new() -> Self {
         Self {
             cache: cache_dir(),
+            bytecode_dir: provided_bytecode_dir(),
             ..Self::default()
         }
     }
@@ -113,23 +116,38 @@ impl FileModules {
     // A file named by the hash of what was compiled and by which nerv, so a changed file or
     // another nerv never reads the wrong one.
     fn cache_file(&self, name: &str, code: &str) -> Option<PathBuf> {
-        let dir = self.cache.as_ref()?;
-        let mut hasher = Sha256::new();
-
-        hasher.update(env!("CARGO_PKG_VERSION"));
-        hasher.update([0]);
-        hasher.update(name);
-        hasher.update([0]);
-        hasher.update(code);
-
-        let key: String = hasher
-            .finalize()
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect();
-
-        Some(dir.join(key))
+        Some(self.cache.as_ref()?.join(bytecode_file_name(name, code)))
     }
+}
+
+/// Bumped when the way bytecode is serialized changes shape, so old files are ignored.
+const BYTECODE_FORMAT: u32 = 1;
+
+/// The name a compiled file's bytecode is kept under: nerv's version, the format and the
+/// hash of what was compiled. Public so an app can write PULSAR_BYTECODE_DIR ahead of time.
+pub fn bytecode_file_name(name: &str, code: &str) -> String {
+    let mut hasher = Sha256::new();
+
+    hasher.update(env!("CARGO_PKG_VERSION"));
+    hasher.update([0]);
+    hasher.update(BYTECODE_FORMAT.to_le_bytes());
+    hasher.update([0]);
+    hasher.update(name);
+    hasher.update([0]);
+    hasher.update(code);
+
+    let key: String = hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+
+    format!("nerv-{}-{BYTECODE_FORMAT}-{key}.qbc", env!("CARGO_PKG_VERSION"))
+}
+
+/// The app's own directory of precompiled bytecode, when it ships one.
+fn provided_bytecode_dir() -> Option<PathBuf> {
+    std::env::var_os("PULSAR_BYTECODE_DIR").map(PathBuf::from)
 }
 
 /// `$XDG_CACHE_HOME/nerv/bytecode`, or `~/.cache/nerv/bytecode`.
@@ -246,7 +264,15 @@ impl Modules for FileModules {
     }
 
     fn bytecode(&self, name: &str, code: &str) -> Option<Vec<u8>> {
-        std::fs::read(self.cache_file(name, code)?).ok()
+        let file = bytecode_file_name(name, code);
+
+        if let Some(dir) = &self.bytecode_dir
+            && let Ok(bytes) = std::fs::read(dir.join(&file))
+        {
+            return Some(bytes);
+        }
+
+        std::fs::read(self.cache.as_ref()?.join(file)).ok()
     }
 
     fn keep_bytecode(&self, name: &str, code: &str, bytecode: &[u8]) {
