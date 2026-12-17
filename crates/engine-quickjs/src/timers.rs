@@ -208,6 +208,10 @@ fn delay_of(delay: Option<Value<'_>>) -> Result<Duration> {
         return Ok(Duration::ZERO);
     }
 
+    // As browsers and Node: a delay past the 32-bit millisecond range means
+    // the longest timer, not an overflow.
+    let millis = millis.min(2_147_483_647.0);
+
     Ok(Duration::from_secs_f64(millis / 1000.0))
 }
 
