@@ -4,13 +4,23 @@
 
 const bridge = (globalThis as { __nervUi?: { diff: (a: unknown[], b: unknown[]) => unknown } }).__nervUi
 
-const tree = (count: number, mark: number): unknown[] => {
-  return Array.from({ length: count }, (_, row) => ({
-    id: row,
-    type: "text",
-    props: { key: `k${row}`, text: `Item ${row}`, gap: 8, score: (row * 7 + mark) % 100, flag: mark === row % 10 },
-    path: `/root/k${row}`,
-  }))
+const tree = (count: number, mark: number, touched = count): unknown[] => {
+  return Array.from({ length: count }, (_, row) => {
+    const changed = row < touched
+
+    return {
+      id: row,
+      type: "text",
+      props: {
+        key: `k${row}`,
+        text: `Item ${row}`,
+        gap: 8,
+        score: changed ? (row * 7 + mark) % 100 : row % 100,
+        flag: changed && mark === row % 10,
+      },
+      path: `/root/k${row}`,
+    }
+  })
 }
 
 // One converted op call: every node and prop crosses into a Rust value graph
@@ -22,17 +32,23 @@ const bridgeRoundtrip = (): void => {
     return
   }
 
-  const previous = tree(1000, 0)
-  const next = tree(1000, 1)
   const rounds = 20
 
-  let started = performance.now()
+  const measure = (label: string, next: (round: number) => unknown[]): void => {
+    let started = performance.now()
 
-  for (let round = 0; round < rounds; round++) bridge.diff(previous, next)
+    for (let round = 0; round < rounds; round++) bridge.diff(tree(1000, 0), next(round))
 
-  const ms = (performance.now() - started) / rounds
+    const ms = (performance.now() - started) / rounds
 
-  console.log(`bridge roundtrip: ${ms.toFixed(2)} ms per call (1000 nodes, 5000 props converted both ways)`)
+    console.log(`bridge ${label}: ${ms.toFixed(2)} ms per call`)
+  }
+
+  // Fresh objects every round, so the engine's own cache never answers: both
+  // trees cross, and the diff finds nothing to send.
+  measure("equal trees (convert in both ways, no patch)", () => tree(1000, 0))
+  measure("10 of 1000 rows changed", (round) => tree(1000, round + 1, 10))
+  measure("all 1000 rows changed", (round) => tree(1000, round + 1))
 }
 
 // The interpreter alone: no bridge, no ops — plain JS work on JSON.
