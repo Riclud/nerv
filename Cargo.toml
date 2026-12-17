@@ -38,3 +38,7 @@ rustls = { version = "0.23.46", default-features = false, features = ["ring", "s
 [profile.release]
 lto = "fat"
 codegen-units = 1
+
+# rquickjs-sys with the quickjs-ng sources nerv patches (third_party/rquickjs-sys).
+[patch.crates-io]
+rquickjs-sys = { path = "third_party/rquickjs-sys" }
