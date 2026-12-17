@@ -336,7 +336,7 @@ impl EventLoop {
         }
 
         if completions.is_empty() && self.pending.borrow().is_empty() {
-            sleep_until(deadline);
+            sleep_until(self.waking_deadline(deadline));
         }
 
         completions.extend(self.finished.try_iter());
@@ -360,13 +360,17 @@ impl EventLoop {
             .collect()
     }
 
-    fn receive(&self, deadline: Option<Instant>) -> Option<Completion> {
-        // A loop that can be stopped from outside wakes now and then to look.
-        let deadline = match (deadline, self.stop.get()) {
+    /// A loop that can be stopped from outside wakes now and then to look.
+    fn waking_deadline(&self, deadline: Option<Instant>) -> Option<Instant> {
+        match (deadline, self.stop.get()) {
             (_, None) => deadline,
             (Some(deadline), Some(_)) => Some(deadline.min(Instant::now() + STOP_CHECK)),
             (None, Some(_)) => Some(Instant::now() + STOP_CHECK),
-        };
+        }
+    }
+
+    fn receive(&self, deadline: Option<Instant>) -> Option<Completion> {
+        let deadline = self.waking_deadline(deadline);
 
         let Some(deadline) = deadline else {
             return self.finished.recv().ok();
