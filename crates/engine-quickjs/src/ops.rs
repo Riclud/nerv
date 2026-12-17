@@ -262,6 +262,18 @@ const UNSUPPORTED: &str = "op arguments are undefined, null, booleans, numbers, 
     Uint8Arrays, arrays and plain objects";
 
 fn to_op_value<'js>(ctx: &Ctx<'js>, value: Value<'js>, depth: usize) -> Result<nerv_engine::Value> {
+    let constructor: Object = ctx.globals().get("Object")?;
+    let standard: Object = constructor.get("prototype")?;
+
+    convert(ctx, value, depth, &standard)
+}
+
+fn convert<'js>(
+    ctx: &Ctx<'js>,
+    value: Value<'js>,
+    depth: usize,
+    standard: &Object<'js>,
+) -> Result<nerv_engine::Value> {
     if value.is_undefined() {
         return Ok(nerv_engine::Value::Undefined);
     }
@@ -299,21 +311,21 @@ fn to_op_value<'js>(ctx: &Ctx<'js>, value: Value<'js>, depth: usize) -> Result<n
     if let Some(array) = value.as_array() {
         let items = array
             .iter::<Value>()
-            .map(|item| to_op_value(ctx, item?, depth + 1))
+            .map(|item| convert(ctx, item?, depth + 1, standard))
             .collect::<Result<Vec<_>>>()?;
 
         return Ok(nerv_engine::Value::Array(items));
     }
 
     if let Some(object) = value.as_object()
-        && is_plain(ctx, object)?
+        && is_plain(object, standard)?
     {
         let entries = object
             .props::<String, Value>()
             .map(|entry| {
                 let (key, item) = entry?;
 
-                Ok((key, to_op_value(ctx, item, depth + 1)?))
+                Ok((key, convert(ctx, item, depth + 1, standard)?))
             })
             .collect::<Result<Vec<_>>>()?;
 
@@ -325,15 +337,12 @@ fn to_op_value<'js>(ctx: &Ctx<'js>, value: Value<'js>, depth: usize) -> Result<n
 
 /// A plain object has `Object.prototype` or nothing above it; functions, Maps and class
 /// instances do not.
-fn is_plain<'js>(ctx: &Ctx<'js>, object: &Object<'js>) -> Result<bool> {
+fn is_plain<'js>(object: &Object<'js>, standard: &Object<'js>) -> Result<bool> {
     let Some(prototype) = object.get_prototype() else {
         return Ok(true);
     };
 
-    let constructor: Object = ctx.globals().get("Object")?;
-    let standard: Object = constructor.get("prototype")?;
-
-    Ok(prototype == standard)
+    Ok(&prototype == standard)
 }
 
 fn from_op_value<'js>(ctx: &Ctx<'js>, value: nerv_engine::Value) -> Result<Value<'js>> {
