@@ -43,6 +43,7 @@ pub fn start(
         )),
         "res.readAll" => Box::pin(read_all(resources, args.id(0)?)),
         "res.write" => Box::pin(write(resources, args.id(0)?, args.text_or_bytes(1)?)),
+        "res.sync" => Box::pin(sync(resources, args.id(0)?)),
         "res.close" => Box::pin(close(resources, args.id(0)?)),
         "hash.sha256File" => Box::pin(sha256_file(args.string(0)?)),
         "http.serve" => {

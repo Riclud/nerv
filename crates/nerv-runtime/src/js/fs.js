@@ -120,6 +120,11 @@ export class FileHandle {
     return op("res.write", this.#id, data)
   }
 
+  /** Flushes what was written to the disk. */
+  sync() {
+    return op("res.sync", this.#id)
+  }
+
   async close() {
     if (this.#closed) return
 

@@ -2,7 +2,7 @@ import { existsSync, watch } from "fs"
 import { dirname, join, resolve } from "path"
 import { pathToFileURL } from "url"
 import { App, setManifest } from "pulsar"
-import { createBunPlatform } from "../platform/bun.ts"
+import { createNervPlatform } from "../platform/nerv.ts"
 import { createRuntime } from "./core.ts"
 import { loadManifestFromDisk } from "./manifest.ts"
 import { runtimeInfo } from "./protocol.ts"
@@ -15,7 +15,7 @@ void keepAlive
 const info = runtimeInfo()
 
 const transport = createStdioTransport()
-const platform = createBunPlatform()
+const platform = createNervPlatform()
 const bundled = process.env.PULSAR_BUNDLED === "1"
 const appDir = resolve(process.env.PULSAR_APP ?? "examples/hello")
 const manifest = loadManifestFromDisk(appDir)
