@@ -6,6 +6,7 @@
 use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::time::Duration;
 
 use bytes::Bytes;
 use futures_util::future::{Either, select};
@@ -83,9 +84,15 @@ async fn accept(
 ) {
     loop {
         // A connection that fails before it is accepted (too many open files) is skipped;
-        // the listener itself goes on.
-        let Ok((stream, peer)) = listener.accept().await else {
-            continue;
+        // the listener itself goes on. A shortage of descriptors fails at once, so a short
+        // pause keeps the loop from spinning a worker while it lasts.
+        let (stream, peer) = match listener.accept().await {
+            Ok(pair) => pair,
+            Err(_) => {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+
+                continue;
+            }
         };
 
         // Without it a reply written in two pieces waits for the client's delayed ack, 40 ms
@@ -318,11 +325,24 @@ pub fn reply(
     body: Vec<u8>,
     gone: u64,
 ) -> Result<Value, OpError> {
+    let response = head(status, headers)
+        .and_then(|head| {
+            head.body(Full::new(Bytes::from(body)).boxed())
+                .map_err(|error| OpError::new("EINVAL", format!("EINVAL: {error}")))
+        });
+
     resources.close(gone);
 
-    let response = head(status, headers)?
-        .body(Full::new(Bytes::from(body)).boxed())
-        .map_err(|error| OpError::new("EINVAL", format!("EINVAL: {error}")))?;
+    let response = match response {
+        Ok(response) => response,
+        Err(error) => {
+            // Dropping the reply sender answers the request with a 500 instead of
+            // leaving the client on a reply that can never come.
+            resources.close(id);
+
+            return Err(error);
+        }
+    };
 
     send(resources, id, response)?;
 
@@ -337,12 +357,22 @@ pub fn reply_stream(
     headers: Vec<(String, String)>,
     gone: u64,
 ) -> Result<Value, OpError> {
+    let (sender, body) = Channel::<Bytes, Infallible>::new(8);
+    let response = head(status, headers).and_then(|head| {
+        head.body(body.boxed())
+            .map_err(|error| OpError::new("EINVAL", format!("EINVAL: {error}")))
+    });
+
     resources.close(gone);
 
-    let (sender, body) = Channel::<Bytes, Infallible>::new(8);
-    let response = head(status, headers)?
-        .body(body.boxed())
-        .map_err(|error| OpError::new("EINVAL", format!("EINVAL: {error}")))?;
+    let response = match response {
+        Ok(response) => response,
+        Err(error) => {
+            resources.close(id);
+
+            return Err(error);
+        }
+    };
 
     send(resources, id, response)?;
 
