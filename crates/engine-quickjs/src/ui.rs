@@ -132,14 +132,18 @@ fn json_same<'js>(left: &Value<'js>, right: &Value<'js>, depth: usize) -> bool {
         let a: Vec<(Value, Value)> = a.props::<Value, Value>().collect::<Result<Vec<_>, _>>().unwrap_or_default();
         let b: Vec<(Value, Value)> = b.props::<Value, Value>().collect::<Result<Vec<_>, _>>().unwrap_or_default();
 
-        return props_json_same(&a, &b);
+        return props_json_same(&a, &b, depth + 1);
     }
 
     left.strict_eq(right)
 }
 
 /// Deep equality of two prop maps the way `JSON.stringify` sees them.
-fn props_json_same<'js>(a: &[(Value<'js>, Value<'js>)], b: &[(Value<'js>, Value<'js>)]) -> bool {
+fn props_json_same<'js>(
+    a: &[(Value<'js>, Value<'js>)],
+    b: &[(Value<'js>, Value<'js>)],
+    depth: usize,
+) -> bool {
     let live = |entries: &[(Value, Value)]| entries.iter().filter(|(_, v)| !v.is_undefined()).count();
 
     if live(a) != live(b) {
@@ -150,7 +154,7 @@ fn props_json_same<'js>(a: &[(Value<'js>, Value<'js>)], b: &[(Value<'js>, Value<
         .filter(|(_, v)| !v.is_undefined())
         .all(|(key, value)| {
             b.iter()
-                .any(|(k2, v2)| !v2.is_undefined() && key.strict_eq(k2) && json_same(value, v2, 0))
+                .any(|(k2, v2)| !v2.is_undefined() && key.strict_eq(k2) && json_same(value, v2, depth + 1))
         })
 }
 
@@ -192,7 +196,7 @@ fn same_own_props<'js>(previous: &NodeView<'js>, next: &NodeView<'js>) -> bool {
         return true;
     }
 
-    props_json_same(a, b)
+    props_json_same(a, b, 0)
 }
 
 fn same_child_paths<'js>(previous: &NodeView<'js>, next: &NodeView<'js>) -> bool {
@@ -261,9 +265,9 @@ fn keyed_child_ops<'js>(
     }
 
     let before = children_by_path(&before_children)?;
-    let after: Vec<String> = after_children.iter().map(path_of).collect();
+    let after = children_by_path(&after_children)?;
 
-    let in_after = |path: &str| after.iter().any(|seen| seen == path);
+    let in_after = |path: &str| after.iter().any(|(seen, _)| seen == path);
 
     // Past this many operations one full node is cheaper than the edits.
     let limit = std::cmp::max(16, after_children.len() >> 1);
@@ -306,7 +310,7 @@ fn keyed_child_ops<'js>(
         }
 
         if !before.iter().any(|(seen, _)| *seen == path) {
-            order.insert(index, path.clone());
+            order.insert(index.min(order.len()), path.clone());
 
             let mut piece = format!(
                 "{{\"op\":\"insert\",\"path\":{},\"index\":{},\"node\":",
@@ -324,13 +328,14 @@ fn keyed_child_ops<'js>(
 
         // As `order.indexOf(path, index)`: not found reads as the last slot,
         // and `order` is thrown away after the loop, as in the SDK.
-        let at = order[index..]
-            .iter()
-            .position(|seen| seen == &path)
-            .map_or(order.len() - 1, |found| index + found);
+        let found = order.get(index..).unwrap_or(&[]).iter().position(|seen| seen == &path);
+        let at = found.map_or(order.len().saturating_sub(1), |found| index + found);
 
-        order.remove(at);
-        order.insert(index, path.clone());
+        if at < order.len() {
+            order.remove(at);
+        }
+
+        order.insert(index.min(order.len()), path.clone());
 
         push(
             ops,
@@ -415,7 +420,8 @@ fn node_json<'js>(value: &Value<'js>, depth: usize, out: &mut String) {
         for entry in object.props::<String, Value>() {
             let Ok((key, item)) = entry else { continue };
 
-            if item.is_undefined() {
+            // JSON drops a value that has no representation.
+            if item.is_undefined() || item.is_function() || item.is_symbol() {
                 continue;
             }
 
