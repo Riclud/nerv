@@ -129,14 +129,19 @@ export const createRuntime = (options: RuntimeOptions): RuntimeApi => {
     return Promise.resolve(true)
   })
 
-  const pendingDialogs = new Map<string, (value: unknown) => void>()
+  interface Pending {
+    resolve: (value: unknown) => void
+    reject: (error: Error) => void
+  }
+
+  const pendingDialogs = new Map<string, Pending>()
   let dialogToken = 0
 
   const requestDialog = (kind: string, params: unknown): Promise<unknown> => {
     const token = String(++dialogToken)
 
-    return new Promise((resolve) => {
-      pendingDialogs.set(token, resolve)
+    return new Promise((resolve, reject) => {
+      pendingDialogs.set(token, { resolve, reject })
       send({ jsonrpc: "2.0", method: "__dialog", params: { token, kind, ...(params as object) } })
     })
   }
@@ -144,8 +149,8 @@ export const createRuntime = (options: RuntimeOptions): RuntimeApi => {
   const requestExport = (params: unknown): Promise<unknown> => {
     const token = String(++dialogToken)
 
-    return new Promise((resolve) => {
-      pendingDialogs.set(token, resolve)
+    return new Promise((resolve, reject) => {
+      pendingDialogs.set(token, { resolve, reject })
       send({ jsonrpc: "2.0", method: "__export", params: { token, ...(params as object) } })
     })
   }
@@ -176,16 +181,25 @@ export const createRuntime = (options: RuntimeOptions): RuntimeApi => {
     return Promise.resolve(true)
   })
 
-  const pendingQueries = new Map<string, (value: unknown) => void>()
+  const pendingQueries = new Map<string, Pending>()
   let queryToken = 0
 
   const hostQuery = (kind: string, params: unknown = {}): Promise<unknown> => {
     const token = String(++queryToken)
 
-    return new Promise((resolve) => {
-      pendingQueries.set(token, resolve)
+    return new Promise((resolve, reject) => {
+      pendingQueries.set(token, { resolve, reject })
       send({ jsonrpc: "2.0", method: "__query", params: { token, kind, ...(params as object) } })
     })
+  }
+
+  /** Rejects everything waiting on the host: nothing can answer once it is gone. */
+  const failPending = (reason: string): void => {
+    for (const pending of pendingDialogs.values()) pending.reject(new Error(reason))
+    for (const pending of pendingQueries.values()) pending.reject(new Error(reason))
+
+    pendingDialogs.clear()
+    pendingQueries.clear()
   }
 
   registerCapability("screen.list", () => hostQuery("screen.list"))
@@ -473,28 +487,28 @@ export const createRuntime = (options: RuntimeOptions): RuntimeApi => {
         return
       }
 
-      App.current?.dispatchEvent(params.name!, params.data ?? {})
+      safely("event " + params.name, () => App.current?.dispatchEvent(params.name!, params.data ?? {}))
 
       return
     }
 
     if (req.method === "__dialog-result" || req.method === "__export-result") {
-      const resolve = pendingDialogs.get(String(params.token))
+      const pending = pendingDialogs.get(String(params.token))
 
-      if (resolve) {
+      if (pending) {
         pendingDialogs.delete(String(params.token))
-        resolve(params.value ?? null)
+        pending.resolve(params.value ?? null)
       }
 
       return
     }
 
     if (req.method === "__query-result") {
-      const resolve = pendingQueries.get(String(params.token))
+      const pending = pendingQueries.get(String(params.token))
 
-      if (resolve) {
+      if (pending) {
         pendingQueries.delete(String(params.token))
-        resolve(params.value ?? null)
+        pending.resolve(params.value ?? null)
       }
 
       return
@@ -542,6 +556,8 @@ export const createRuntime = (options: RuntimeOptions): RuntimeApi => {
 
       inSyncPart = false
       requestDepth--
+
+      schedulePush()
     }
 
     requestDepth++
@@ -581,7 +597,10 @@ export const createRuntime = (options: RuntimeOptions): RuntimeApi => {
   }
 
   const start = (): void => {
-    transport.onClose(() => options.onClose?.())
+    transport.onClose(() => {
+      failPending("the host connection closed")
+      options.onClose?.()
+    })
 
     transport.onMessage((message) => {
       void handleRequest(message)
