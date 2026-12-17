@@ -4,7 +4,7 @@ export * from "./framing.ts"
 export { createStdioTransport } from "./stdio.ts"
 
 export const runtimeInfo = (): RuntimeInfo => {
-  // nerv has a Bun global for code written for Bun, so it is asked first.
+  // nerv names itself in process.versions; Bun is the real Bun.
   const nerv = typeof process === "undefined" ? undefined : process.versions?.nerv
 
   if (nerv) return { name: "nerv", version: nerv }

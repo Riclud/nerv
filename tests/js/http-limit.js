@@ -1,6 +1,8 @@
 // A server with a small body limit; the test talks to it over raw TCP, so it can send a
 // chunked body that says nothing of its size.
-const server = Bun.serve({
+import { serve } from "nerv:http"
+
+const server = serve({
   port: 0,
   maxRequestBodySize: 10,
   async fetch(request, server) {

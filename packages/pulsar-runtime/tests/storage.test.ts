@@ -96,7 +96,7 @@ describe("storage durability", () => {
     writeFileSync(join(data, "storage.json"), '{"keep":true}')
 
     expect(store["storage.set"]!({ key: "next", value: 1 } as never)).rejects.toThrow("EIO")
-    await Bun.sleep(5)
+    await new Promise((resolve) => setTimeout(resolve, 5))
     expect(readFileSync(join(data, "storage.json"), "utf8")).toBe('{"keep":true}')
   })
 
@@ -114,7 +114,7 @@ describe("storage durability", () => {
     writeFileSync(join(data, "storage.json"), '{"keep":true}')
 
     expect(store["storage.set"]!({ key: "next", value: 1 } as never)).rejects.toThrow("ENOSPC")
-    await Bun.sleep(5)
+    await new Promise((resolve) => setTimeout(resolve, 5))
     expect(readFileSync(join(data, "storage.json"), "utf8")).toBe('{"keep":true}')
   })
 

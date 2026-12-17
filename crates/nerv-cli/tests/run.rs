@@ -727,16 +727,6 @@ fn node_fs_reads_by_position_and_in_ranges_as_node_does() {
 }
 
 #[test]
-fn bun_file_slice_reads_only_its_range_as_bun_does() {
-    let output = run_in_temp_dir("bun-file-slice.js", |_| {});
-    let expected =
-        std::fs::read_to_string(script("bun-file-slice.expected")).expect("the expected output");
-
-    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
-    assert_eq!(text(&output.stdout), expected);
-}
-
-#[test]
 fn a_file_handle_reads_from_a_position() {
     let output = run_in_temp_dir("fs-ranges.js", |_| {});
 
@@ -746,7 +736,6 @@ fn a_file_handle_reads_from_a_position() {
         r#"["012","789",null,null,null]
 ["2345678"]
 4567 2 0
-345
 "#
     );
 }
@@ -929,16 +918,6 @@ fn blob_and_file_behave_as_in_node() {
 }
 
 #[test]
-fn the_bun_global_does_what_bun_does() {
-    let output = run_in_temp_dir("bun-global.js", |_| {});
-    let expected =
-        std::fs::read_to_string(script("bun-global.expected")).expect("the expected output");
-
-    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
-    assert_eq!(text(&output.stdout), expected);
-}
-
-#[test]
 fn workers_run_apart_and_talk_by_messages() {
     let output = run("worker.js");
 
@@ -1073,16 +1052,6 @@ fn a_text_import_gives_the_file_as_a_string() {
 }
 
 #[test]
-fn a_bun_import_gives_the_members_of_the_global() {
-    let output = run("bun-module.js");
-    let expected =
-        std::fs::read_to_string(script("bun-module.expected")).expect("the expected output");
-
-    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
-    assert_eq!(text(&output.stdout), expected);
-}
-
-#[test]
 fn node_fs_copies_links_and_globs_as_node_does() {
     let output = run("node-fs-cp.js");
     let expected =
@@ -1097,16 +1066,6 @@ fn node_os_tells_what_the_machine_is() {
     let output = run("node-os-info.js");
     let expected =
         std::fs::read_to_string(script("node-os-info.expected")).expect("the expected output");
-
-    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
-    assert_eq!(text(&output.stdout), expected);
-}
-
-#[test]
-fn bun_which_and_the_stdio_array_do_what_bun_does() {
-    let output = run("bun-which-stdio.js");
-    let expected =
-        std::fs::read_to_string(script("bun-which-stdio.expected")).expect("the expected output");
 
     assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
     assert_eq!(text(&output.stdout), expected);

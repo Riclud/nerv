@@ -60,7 +60,6 @@ const BUILTINS: &[(&str, &str)] = &[
     ("nerv:internal/clone", include_str!("js/clone.js")),
     ("nerv:internal/blob", include_str!("js/blob.js")),
     ("nerv:internal/formdata", include_str!("js/formdata.js")),
-    ("nerv:internal/bun", include_str!("js/bun.js")),
     ("nerv:internal/intl", include_str!("js/intl.js")),
     ("nerv:internal/locale", include_str!("js/locale.js")),
     ("nerv:internal/navigator", include_str!("js/navigator.js")),
@@ -314,12 +313,13 @@ pub(crate) fn node_builtin(specifier: &str) -> Option<String> {
     builtin(&name).map(|(name, _)| name.to_string())
 }
 
-/// nerv's module for one of Bun's: the same shape under nerv's name.
+/// nerv's module for one of Bun's: the same shape under nerv's name. The
+/// test framework and sqlite stay reachable by Bun's names, which the tests
+/// of both repositories import; the Bun global is gone.
 pub(crate) fn bun_builtin(specifier: &str) -> Option<&'static str> {
     match specifier {
         "bun:sqlite" => Some("nerv:sqlite"),
         "bun:test" => Some("nerv:test"),
-        "bun" => Some("nerv:internal/bun"),
         _ => None,
     }
 }
