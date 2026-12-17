@@ -4,7 +4,14 @@ import { diffUiTrees } from "../../../node_modules/pulsar/ui.ts"
 // The Rust diff (nerv) must behave like the SDK's own: same applicability,
 // and applying either patch set turns `previous` into `next`.
 
-const nervUi = (globalThis as { __nervUi?: { diff: (a: unknown[], b: unknown[]) => unknown[] | null } }).__nervUi
+const nervUi = (
+  globalThis as {
+    __nervUi?: {
+      diff: (a: unknown[], b: unknown[]) => unknown[] | null
+      diffRaw: (a: unknown[], b: unknown[]) => { raw: string } | null
+    }
+  }
+).__nervUi
 
 type Tree = { path: string; props: Record<string, unknown>; children?: Tree[]; events?: string[]; type: string }
 

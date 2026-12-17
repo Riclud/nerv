@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { Column, Row, Text, serialize, diffUiTrees } from "../../../node_modules/pulsar/ui.ts"
+import { Column, Row, Text, serialize, diffUiTrees, type UiChild, type UiNode } from "../../../node_modules/pulsar/ui.ts"
 
 // The render path must answer exactly what the SDK's serialize + diff would
 // send: the same full tree, or the same patch list.
@@ -49,7 +49,7 @@ const build = (depth: number, state: { n: number }): unknown[] => {
       nodes.push(
         Column(
           { key: (props.key as string) ?? `c${index}` },
-          ...build(depth - 1, state),
+          ...(build(depth - 1, state) as UiChild[]),
         ),
       )
     } else {
@@ -105,7 +105,7 @@ describe("the render path", () => {
       if (round > 0) nodes = mutate(nodes, state)
 
       const answer = nervUi.render("parity", nodes)
-      const tree = serialize(nodes)
+      const tree = serialize(nodes as UiNode[])
 
       // What the runtime would do without the engine: the sent tree from the
       // last render, diffed against this one. The sdk's diff may answer with
