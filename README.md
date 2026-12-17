@@ -347,7 +347,7 @@ second, against 42k to 45k for Node and 110k for Bun.
 
 ### `nerv:sqlite`
 
-The shape of `bun:sqlite` (which is the same module here, for code written for Bun):
+The shape of `bun:sqlite` (the same module answers by that name too):
 
 ```ts
 import { Database } from "nerv:sqlite"
