@@ -1,380 +1,189 @@
 //! The render path: the app hands over its `UiNode` tree, and this walks it
-//! once — reading the engine's values in place — into the serialized JSON text
-//! the host reads. The previous text stays parsed in Rust, so a rerender is
-//! walk, diff, patch text: no serialized tree is ever built in JS.
+//! once — reading the engine's values in place, through the engine's C API
+//! rather than rquickjs's wrappers — into the serialized JSON text the host
+//! reads. The previous text stays parsed in Rust, so a rerender is walk,
+//! diff, patch text: no serialized tree is ever built in JS.
 
-use std::sync::Mutex;
+use std::sync::{LazyLock, Mutex};
 
 use rquickjs::{Ctx, Value};
-use serde_json::{json, Map, Value as Json};
+use serde_json::{json, Value as Json};
 use std::collections::HashMap;
 
-const MAX_DEPTH: usize = 64;
+/// Bounded by the parse of the walk's own text: serde_json stops at 128
+/// nested values, and one node nests a few levels (object, props, children).
+const MAX_DEPTH: usize = 48;
+
+/// A pathological list (a sparse array of billions) stops here instead of
+/// growing the text without limit.
+const MAX_ENTRIES: usize = 1_000_000;
 
 /// The parsed tree each window's previous render ended at, by label.
-static PREVIOUS: std::sync::LazyLock<Mutex<HashMap<String, Json>>> =
-    std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
+static PREVIOUS: LazyLock<Mutex<HashMap<String, Json>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
 
+// The prop names as bytes: a key read through the engine's C API is a C
+// string, and matching it against these compares bytes — no string is ever
+// built for the check.
 
-/// The field names, interned once per walk, so reading a node never
-/// materializes a key string.
-struct Names<'js> {
-    id: Value<'js>,
-    type_: Value<'js>,
-    props: Value<'js>,
-    children: Value<'js>,
-    slots: Value<'js>,
-    events: Value<'js>,
-}
+const F_KEY: &[u8] = b"key";
+const F_ITEM_KEYS: &[u8] = b"itemKeys";
 
-impl<'js> Names<'js> {
-    fn new(ctx: &Ctx<'js>) -> rquickjs::Result<Self> {
-        let name = |text: &str| -> rquickjs::Result<Value<'js>> {
-            Ok(rquickjs::String::from_str(ctx.clone(), text)?.into_value())
-        };
-
-        Ok(Self {
-            id: name("id")?,
-            type_: name("type")?,
-            props: name("props")?,
-            children: name("children")?,
-            slots: name("slots")?,
-            events: name("events")?,
-        })
-    }
-
-    fn is(&self, key: &Value<'js>, name: &Value<'js>) -> bool {
-        key.strict_eq(name)
-    }
-}
-
-/// A prop value that JSON would drop: a function, a symbol, `undefined`.
-fn dropped(value: &Value<'_>) -> bool {
-    matches!(
-        value.type_of(),
-        rquickjs::Type::Undefined | rquickjs::Type::Function | rquickjs::Type::Symbol | rquickjs::Type::Constructor
-    )
-}
-
-/// `%` and `/` are escaped, so a key holding either stays one segment.
-fn segment(text: &str) -> String {
-    text.replace('%', "%25").replace('/', "%2F")
-}
-
-struct ReadNode<'js> {
-    id: f64,
-    type_text: String,
-    props_entries: Vec<(String, Value<'js>)>,
-    children: Option<Value<'js>>,
-    slots: Option<Vec<String>>,
-    events: Option<Vec<String>>,
-    key: Option<String>,
-    item_keys: Option<Vec<String>>,
-}
-
-/// One pass over the node's own entries; the values stay where they live.
-fn read_node<'js>(names: &Names<'js>, node: &Value<'js>) -> ReadNode<'js> {
-    let mut out = ReadNode {
-        id: 0f64,
-        type_text: String::new(),
-        props_entries: Vec::new(),
-        children: None,
-        slots: None,
-        events: None,
-        key: None,
-        item_keys: None,
-    };
-
-    let Some(object) = node.as_object() else {
-        return out;
-    };
-
-    for entry in object.props::<Value<'js>, Value<'js>>() {
-        let Ok((key, item)) = entry else { continue };
-
-        if names.is(&key, &names.id) {
-            out.id = item.as_number().unwrap_or(0f64);
-        } else if names.is(&key, &names.type_) {
-            out.type_text = item.as_string().and_then(|text| text.to_string().ok()).unwrap_or_default();
-        } else if names.is(&key, &names.children) {
-            out.children = Some(item);
-        } else if names.is(&key, &names.slots) {
-            out.slots = item
-                .as_array()
-                .and_then(|array| {
-                    array
-                        .iter::<Value<'js>>()
-                        .collect::<Result<Vec<_>, _>>()
-                        .ok()
-                        .map(|items| {
-                            items
-                                .iter()
-                                .filter_map(|slot| slot.as_string().and_then(|text| text.to_string().ok()))
-                                .collect()
-                        })
-                });
-        } else if names.is(&key, &names.events) {
-            out.events = item.as_array().and_then(|array| {
-                array
-                    .iter::<Value<'js>>()
-                    .collect::<Result<Vec<_>, _>>()
-                    .ok()
-                    .map(|items| {
-                        items
-                            .iter()
-                            .filter_map(|event| event.as_string().and_then(|text| text.to_string().ok()))
-                            .collect()
-                    })
-            });
-        } else if names.is(&key, &names.props) {
-            let Some(props) = item.as_object() else { continue };
-
-            for entry in props.props::<String, Value<'js>>() {
-                let Ok((name, value)) = entry else { continue };
-
-                if name == "key" && !dropped(&value) {
-                    out.key = value.as_string().and_then(|text| text.to_string().ok());
-                }
-
-                if name == "itemKeys" {
-                    out.item_keys = value.as_array().and_then(|array| {
-                        array
-                            .iter::<Value<'js>>()
-                            .collect::<Result<Vec<_>, _>>()
-                            .ok()
-                            .map(|items| items.iter().map(key_text).collect())
-                    });
-                }
-
-                out.props_entries.push((name, value));
-            }
-        }
-    }
-
-    out
-}
-
-fn format_number(number: f64) -> String {
-    if number.is_nan() || number.is_infinite() {
-        return String::from("null");
-    }
-
-    if number.fract() == 0.0 && number.abs() < 1e21 {
-        return format!("{}", number as i64);
-    }
-
-    format!("{}", number)
-}
-
-/// An item key as its segment would read: strings stay, numbers print whole.
-fn key_text(value: &Value<'_>) -> String {
-    if let Some(text) = value.as_string().and_then(|text| text.to_string().ok()) {
-        return text;
-    }
-
-    if let Some(number) = value.as_number() {
-        return format_number(number);
-    }
-
-    String::new()
-}
-
-/// The segment of one child: its own explicit key wins, then the item keys of
-/// a list or virtual rows, then the parent's slots, then the index. `%` and
-/// `/` in a key stay one segment, as the SDK's `segmentOf` does.
-fn child_segment<'js>(parent: &ReadNode<'js>, child: &ReadNode<'js>, index: usize) -> String {
-    if let Some(key) = &child.key {
+/// One child's segment: its own explicit key wins, then the item keys of a
+/// list or virtual rows, then the parent's slots, then the index. `%` and `/`
+/// in a key stay one segment, as the SDK's `segmentOf` does.
+fn child_segment(
+    parent_type: &str,
+    item_keys: Option<&[String]>,
+    slots: Option<&[String]>,
+    child_key: Option<&str>,
+    index: usize,
+) -> String {
+    if let Some(key) = child_key {
         return segment(key);
     }
 
-    let is_items = parent.type_text == "list" || parent.type_text == "virtualRows";
-
-    if is_items {
-        if let Some(keys) = &parent.item_keys {
-            if let Some(key) = keys.get(index) {
-                if !key.is_empty() {
-                    return segment(key);
-                }
-            }
-
-            return index.to_string();
+    if parent_type == "list" || parent_type == "virtualRows" {
+        if let Some(keys) = item_keys {
+            return segment(&keys.get(index).cloned().unwrap_or_else(|| index.to_string()));
         }
     }
 
-    if let Some(slots) = &parent.slots {
+    if let Some(slots) = slots {
         if let Some(slot) = slots.get(index) {
-            return segment(slot);
+            return slot.clone();
         }
     }
 
     index.to_string()
 }
 
-/// The node's serialized text; nothing else is built.
-fn write_node<'js>(
-    names: &Names<'js>,
-    node: &Value<'js>,
-    parent_path: &str,
-    parent: Option<&ReadNode<'js>>,
-    index: usize,
-    depth: usize,
-    text: &mut String,
-) -> Option<()> {
-    if depth > MAX_DEPTH {
-        return None;
-    }
-
-    let object = node.as_object()?;
-
-    let mut read = ReadNode {
-        id: 0f64,
-        type_text: String::new(),
-        props_entries: Vec::new(),
-        children: None,
-        slots: None,
-        events: None,
-        key: None,
-        item_keys: None,
-    };
-
-    // The props' text is built while their entries pass, and the header waits
-    // for it, because `id` and `type` may sit anywhere in the object.
-    let mut props_text = String::new();
-    let mut first = true;
-
-    for entry in object.props::<Value<'js>, Value<'js>>() {
-        let Ok((key, item)) = entry else { continue };
-
-        if names.is(&key, &names.id) {
-            read.id = item.as_number().unwrap_or(0f64);
-        } else if names.is(&key, &names.type_) {
-            read.type_text = item.as_string().and_then(|text| text.to_string().ok()).unwrap_or_default();
-        } else if names.is(&key, &names.children) {
-            read.children = Some(item);
-        } else if names.is(&key, &names.slots) {
-            read.slots = item.as_array().and_then(|array| {
-                array
-                    .iter::<Value<'js>>()
-                    .collect::<Result<Vec<_>, _>>()
-                    .ok()
-                    .map(|items| {
-                        items
-                            .iter()
-                            .filter_map(|slot| slot.as_string().and_then(|text| text.to_string().ok()))
-                            .collect()
-                    })
-            });
-        } else if names.is(&key, &names.events) {
-            read.events = item.as_array().and_then(|array| {
-                array
-                    .iter::<Value<'js>>()
-                    .collect::<Result<Vec<_>, _>>()
-                    .ok()
-                    .map(|items| {
-                        items
-                            .iter()
-                            .filter_map(|event| event.as_string().and_then(|text| text.to_string().ok()))
-                            .collect()
-                    })
-            });
-        } else if names.is(&key, &names.props) {
-            let Some(props) = item.as_object() else { continue };
-
-            for entry in props.props::<Value<'js>, Value<'js>>() {
-                let Ok((key, value)) = entry else { continue };
-
-                let name = key.as_string().and_then(|text| text.to_string().ok());
-
-                if name.as_deref() == Some("key") && !dropped(&value) {
-                    read.key = value.as_string().and_then(|text| text.to_string().ok());
-                }
-
-                if name.as_deref() == Some("itemKeys") {
-                    read.item_keys = value.as_array().and_then(|array| {
-                        array
-                            .iter::<Value<'js>>()
-                            .collect::<Result<Vec<_>, _>>()
-                            .ok()
-                            .map(|items| items.iter().map(key_text).collect())
-                    });
-                }
-
-                if dropped(&value) {
-                    continue;
-                }
-
-                if !first {
-                    props_text.push(',');
-                }
-
-                first = false;
-                push_escaped(&name.unwrap_or_default(), &mut props_text);
-                props_text.push(':');
-                value_json(&value, depth + 1, &mut props_text);
-            }
-        }
-    }
-
-    // A root takes its own key or the index; a node under a parent may also
-    // take the parent's item keys or slots.
-    let segment = match parent {
-        None => read.key.as_ref().map(|key| segment(key)).unwrap_or_else(|| index.to_string()),
-        Some(parent) => child_segment(parent, &read, index),
-    };
-
-    let path = format!("{parent_path}/{segment}");
-
-    text.push_str("{\"id\":");
-    push_number(read.id, text);
-    text.push_str(",\"type\":");
-    push_escaped(&read.type_text, text);
-    text.push_str(",\"props\":{");
-    text.push_str(&props_text);
-    text.push_str("},\"path\":");
-    push_escaped(&path, text);
-
-    if let Some(children_value) = &read.children {
-        let Some(array) = children_value.as_array() else { return None };
-
-        text.push_str(",\"children\":[");
-
-        for (index, child) in array.iter::<Value<'js>>().enumerate() {
-            let Ok(child) = child else { return None };
-
-            if index > 0 {
-                text.push(',');
-            }
-
-            write_node(names, &child, &path, Some(&read), index, depth + 1, text)?;
-        }
-
-        text.push(']');
-    }
-
-    if let Some(events) = &read.events {
-        text.push_str(",\"events\":[");
-
-        for (index, event) in events.iter().enumerate() {
-            if index > 0 {
-                text.push(',');
-            }
-
-            push_escaped(event, text);
-        }
-
-        text.push(']');
-    }
-
-    text.push('}');
-
-    Some(())
+/// `%` and `/` in a key stay one segment, as the SDK's `segmentOf` does.
+fn segment(text: &str) -> String {
+    text.replace('%', "%25").replace('/', "%2F")
 }
 
-/// The text of a JSON string, escaped as it is written: no copy in between.
-fn push_escaped(text: &str, out: &mut String) {
+/// A value that JSON would drop: a function, a symbol, `undefined`.
+fn dropped(value: &Value<'_>) -> bool {
+    matches!(
+        value.type_of(),
+        rquickjs::Type::Undefined
+            | rquickjs::Type::Function
+            | rquickjs::Type::Symbol
+            | rquickjs::Type::Constructor
+    )
+}
+
+/// The entries of one plain object, taken straight from the engine: the
+/// atoms' bytes are read where they live and every value arrives owned.
+/// The caller frees the table and the atoms.
+struct RawEntries<'js> {
+    ctx: Ctx<'js>,
+    tab: *mut rquickjs::qjs::JSPropertyEnum,
+    count: u32,
+    _node: Value<'js>,
+}
+
+impl<'js> RawEntries<'js> {
+    fn of(ctx: &Ctx<'js>, value: &Value<'js>) -> Option<Self> {
+        let mut tab: *mut rquickjs::qjs::JSPropertyEnum = std::ptr::null_mut();
+        let mut count: u32 = 0;
+
+        let flags = (rquickjs::qjs::JS_GPN_STRING_MASK | rquickjs::qjs::JS_GPN_ENUM_ONLY) as i32;
+
+        // SAFETY: the table comes back owned by the caller, which frees the
+        // atoms and the table itself below.
+        let done = unsafe {
+            rquickjs::qjs::JS_GetOwnPropertyNames(
+                ctx.as_raw().as_ptr(),
+                &mut tab,
+                &mut count,
+                value.as_raw(),
+                flags,
+            )
+        };
+
+        if done < 0 {
+            ctx.catch();
+
+            return None;
+        }
+
+        Some(Self {
+            ctx: ctx.clone(),
+            tab,
+            count,
+            _node: value.clone(),
+        })
+    }
+
+    fn len(&self) -> usize {
+        self.count as usize
+    }
+
+    /// The key's bytes, copied out of the engine: the C string it hands over
+    /// is freed here, not kept.
+    fn key(&self, index: usize) -> Option<Vec<u8>> {
+        let entry = unsafe { &*self.tab.add(index) };
+        let mut len: u64 = 0;
+
+        // SAFETY: the string comes back owned by the caller and is freed below.
+        let ptr =
+            unsafe { rquickjs::qjs::JS_AtomToCStringLen(self.ctx.as_raw().as_ptr(), &mut len, entry.atom) };
+
+        if ptr.is_null() {
+            return None;
+        }
+
+        let bytes = unsafe { std::slice::from_raw_parts(ptr.cast::<u8>(), len as usize) }.to_vec();
+
+        // SAFETY: the same pointer JS_AtomToCStringLen handed over.
+        unsafe { rquickjs::qjs::JS_FreeCString(self.ctx.as_raw().as_ptr(), ptr) };
+
+        Some(bytes)
+    }
+
+    /// The value of one entry by its atom, owned and freed on drop.
+    fn value(&self, index: usize) -> Option<Value<'js>> {
+        let entry = unsafe { &*self.tab.add(index) };
+
+        // SAFETY: the value is owned, from this context.
+        let value = unsafe {
+            rquickjs::qjs::JS_GetProperty(self.ctx.as_raw().as_ptr(), self._node.as_raw(), entry.atom)
+        };
+
+        if value.tag == i64::from(rquickjs::qjs::JS_TAG_EXCEPTION) {
+            self.ctx.catch();
+
+            return None;
+        }
+
+        // SAFETY: the value is owned, from this context.
+        Some(unsafe { Value::from_raw(self.ctx.clone(), value) })
+    }
+}
+
+impl Drop for RawEntries<'_> {
+    fn drop(&mut self) {
+        // SAFETY: the table and its atoms are ours, taken from the engine.
+        unsafe {
+            for index in 0..self.count {
+                let entry = &*self.tab.add(index as usize);
+
+                rquickjs::qjs::JS_FreeAtom(self.ctx.as_raw().as_ptr(), entry.atom);
+            }
+
+            rquickjs::qjs::js_free(self.ctx.as_raw().as_ptr(), self.tab.cast());
+        }
+    }
+}
+
+/// A JSON string from UTF-8 bytes: quotes, backslashes and control
+/// characters are what JSON cannot take bare. Invalid bytes are replaced.
+fn push_json_bytes(bytes: &[u8], out: &mut String) {
     out.push('"');
 
-    for c in text.chars() {
+    for c in String::from_utf8_lossy(bytes).chars() {
         match c {
             '"' => out.push_str("\\\""),
             '\\' => out.push_str("\\\\"),
@@ -391,27 +200,18 @@ fn push_escaped(text: &str, out: &mut String) {
     out.push('"');
 }
 
+/// The escaped text of a Rust string.
+fn push_escaped(text: &str, out: &mut String) {
+    push_json_bytes(text.as_bytes(), out);
+}
+
+/// A number the way `JSON.stringify` prints it.
 fn push_number(number: f64, out: &mut String) {
-    if number.is_nan() || number.is_infinite() {
-        out.push_str("null");
-    } else if number.fract() == 0.0 && number.abs() < 1e21 {
-        out.push_str(&format!("{}", number as i64));
-    } else {
-        out.push_str(&format!("{}", number));
-    }
+    out.push_str(&format_number(number));
 }
 
-/// An id is a whole number; the host and the text read it without a fraction.
-fn whole_number(number: f64) -> Json {
-    if number.fract() == 0.0 && number.abs() < 1e21 {
-        Json::from(number as i64)
-    } else {
-        Json::from(number)
-    }
-}
-
-/// A value as `JSON.stringify` would write it.
-fn value_json<'js>(value: &Value<'js>, depth: usize, out: &mut String) {
+/// A value as `JSON.stringify` would write it, straight from the engine.
+fn value_raw<'js>(ctx: &Ctx<'js>, value: &Value<'js>, depth: usize, out: &mut String) {
     if depth > MAX_DEPTH || dropped(value) || value.is_null() {
         out.push_str("null");
 
@@ -430,11 +230,28 @@ fn value_json<'js>(value: &Value<'js>, depth: usize, out: &mut String) {
         return;
     }
 
-    if let Some(text) = value.as_string() {
-        match text.to_string() {
-            Ok(text) => push_escaped(&text, out),
-            Err(_) => out.push_str("null"),
-        }
+    if value.is_string() {
+        // SAFETY: the C string is ours until freed; the bytes are UTF-8.
+        let bytes = unsafe {
+            let mut len: u64 = 0;
+            let ptr = rquickjs::qjs::JS_ToCStringLen2(ctx.as_raw().as_ptr(), &mut len, value.as_raw(), false);
+
+            if ptr.is_null() {
+                ctx.catch();
+
+                out.push_str("null");
+
+                return;
+            }
+
+            std::slice::from_raw_parts(ptr.cast::<u8>(), len as usize)
+        };
+
+        push_json_bytes(bytes, out);
+
+        // SAFETY: the same pointer JS_ToCStringLen2 handed over; for strings
+        // living inside the JS heap it is a no-op, for copies it frees.
+        unsafe { rquickjs::qjs::JS_FreeCString(ctx.as_raw().as_ptr(), bytes.as_ptr().cast()) };
 
         return;
     }
@@ -442,13 +259,13 @@ fn value_json<'js>(value: &Value<'js>, depth: usize, out: &mut String) {
     if let Some(array) = value.as_array() {
         out.push('[');
 
-        for (index, item) in array.iter::<Value<'js>>().enumerate() {
+        for index in 0..array.len().min(MAX_ENTRIES) {
             if index > 0 {
                 out.push(',');
             }
 
-            match item {
-                Ok(item) => value_json(&item, depth + 1, out),
+            match array.get::<Value>(index) {
+                Ok(item) => value_raw(ctx, &item, depth + 1, out),
                 Err(_) => out.push_str("null"),
             }
         }
@@ -458,64 +275,285 @@ fn value_json<'js>(value: &Value<'js>, depth: usize, out: &mut String) {
         return;
     }
 
-    if let Some(object) = value.as_object() {
-        out.push('{');
+    let Some(entries) = RawEntries::of(ctx, value) else {
+        out.push_str("null");
 
-        let mut first = true;
+        return;
+    };
 
-        for entry in object.props::<String, Value<'js>>() {
-            let Ok((key, value)) = entry else { continue };
+    out.push('{');
 
-            if dropped(&value) {
+    let mut first = true;
+
+    for index in 0..entries.len().min(MAX_ENTRIES) {
+        let item = entries.value(index);
+
+        // JSON drops a pair whose value is a function, symbol or undefined.
+        if matches!(&item, Some(value) if dropped(value)) {
+            continue;
+        }
+
+        if !first {
+            out.push(',');
+        }
+
+        first = false;
+
+        match entries.key(index) {
+            Some(bytes) => push_json_bytes(&bytes, out),
+            None => out.push_str("\"\""),
+        }
+
+        out.push(':');
+
+        match &item {
+            Some(value) => value_raw(ctx, value, depth + 1, out),
+            None => out.push_str("null"),
+        }
+    }
+
+    out.push('}');
+}
+
+fn format_number(number: f64) -> String {
+    if number.is_nan() || number.is_infinite() {
+        return String::from("null");
+    }
+
+    // The integer fast path stops below 2^63: past it the cast saturates and
+    // the plain digits Rust prints are the right ones anyway.
+    if number.fract() == 0.0 && number.abs() < 9.2e18 {
+        return format!("{}", number as i64);
+    }
+
+    format!("{}", number)
+}
+
+/// The node's serialized text, written straight from the engine's values.
+#[allow(clippy::needless_pass_by_value)]
+fn write_node<'js>(
+    ctx: &Ctx<'js>,
+    node: &Value<'js>,
+    parent_path: &str,
+    parent: Option<(&str, Option<&[String]>, Option<&[String]>)>,
+    index: usize,
+    depth: usize,
+    text: &mut String,
+) -> Option<()> {
+    if depth > MAX_DEPTH {
+        return None;
+    }
+
+    let mut id = 0f64;
+    let mut type_text = String::new();
+    let mut slots: Option<Vec<String>> = None;
+    let mut events: Option<Value> = None;
+    let mut key: Option<String> = None;
+    let mut item_keys: Option<Vec<String>> = None;
+    let mut props_text = String::new();
+    let mut props_first = true;
+
+    // The node-level fields are fixed; direct reads skip the per-node
+    // property table and its atoms, which the arbitrary props still need.
+    let field = |name: &str| -> Option<Value> {
+        // SAFETY: the atom is owned; freed after the read.
+        let value = unsafe {
+            let atom = rquickjs::qjs::JS_NewAtomLen(ctx.as_raw().as_ptr(), name.as_ptr().cast(), name.len() as u64);
+            let value = rquickjs::qjs::JS_GetProperty(ctx.as_raw().as_ptr(), node.as_raw(), atom);
+            rquickjs::qjs::JS_FreeAtom(ctx.as_raw().as_ptr(), atom);
+            value
+        };
+
+        if value.tag == i64::from(rquickjs::qjs::JS_TAG_EXCEPTION) {
+            ctx.catch();
+
+            return None;
+        }
+
+        // SAFETY: the value is owned, from this context.
+        let owned = unsafe { Value::from_raw(ctx.clone(), value) };
+
+        // An absent field reads as undefined, and reads as absent here.
+        if owned.is_undefined() {
+            return None;
+        }
+
+        Some(owned)
+    };
+
+    if let Some(value) = field("id") {
+        id = value.as_number().unwrap_or(0f64);
+    }
+
+    if let Some(value) = field("type") {
+        type_text = value.as_string().and_then(|text| text.to_string().ok()).unwrap_or_default();
+    }
+
+    if let Some(value) = field("slots") {
+        slots = value.as_array().and_then(|array| {
+            array
+                .iter::<Value>()
+                .collect::<Result<Vec<_>, _>>()
+                .ok()
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(|slot| slot.as_string().and_then(|text| text.to_string().ok()))
+                        .collect()
+                })
+        });
+    }
+
+    if let Some(value) = field("events") {
+        events = Some(value);
+    }
+
+    let children = field("children");
+
+    if let Some(props_value) = field("props") {
+        let Some(props) = RawEntries::of(ctx, &props_value) else { return None };
+
+        for prop in 0..props.len() {
+            let Some(bytes) = props.key(prop) else { continue };
+
+            let Some(item) = props.value(prop) else { continue };
+
+            if bytes == F_KEY {
+                key = match item.as_string().and_then(|text| text.to_string().ok()) {
+                    Some(text) => Some(text),
+                    None => item.as_number().map(format_number),
+                };
+            }
+
+            if bytes == F_ITEM_KEYS {
+                item_keys = item.as_array().and_then(|array| {
+                    array
+                        .iter::<Value>()
+                        .collect::<Result<Vec<_>, _>>()
+                        .ok()
+                        .map(|items| {
+                            items
+                                .iter()
+                                .enumerate()
+                                .map(|(index, entry)| {
+                                    entry
+                                        .as_string()
+                                        .and_then(|text| text.to_string().ok())
+                                        .unwrap_or_else(|| {
+                                            entry.as_number().map(format_number).unwrap_or_else(|| index.to_string())
+                                        })
+                                })
+                                .collect()
+                        })
+                });
+            }
+
+            if dropped(&item) {
                 continue;
             }
 
-            if !first {
-                out.push(',');
+            if !props_first {
+                props_text.push(',');
             }
 
-            first = false;
-            push_escaped(&key, out);
-            out.push(':');
-            value_json(&value, depth + 1, out);
-        }
+            props_first = false;
 
-        out.push('}');
+            push_json_bytes(&bytes, &mut props_text);
+            props_text.push(':');
 
-        return;
-    }
-
-    out.push_str("null");
-}
-
-fn json_string(text: &str) -> String {
-    let mut out = String::with_capacity(text.len() + 2);
-
-    out.push('"');
-
-    for c in text.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            '\u{08}' => out.push_str("\\b"),
-            '\u{0c}' => out.push_str("\\f"),
-            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
-            c => out.push(c),
+            value_raw(ctx, &item, depth + 1, &mut props_text);
         }
     }
 
-    out.push('"');
+    // A root takes its own key or the index; a node under a parent may also
+    // take the parent's item keys or slots.
+    let segment = match parent {
+        None => key.as_deref().map(segment).unwrap_or_else(|| index.to_string()),
+        Some((parent_type, item_keys, slots)) => {
+            child_segment(parent_type, item_keys.as_deref(), slots.as_deref(), key.as_deref(), index)
+        }
+    };
 
-    out
+    let path = format!("{parent_path}/{segment}");
+
+    text.push_str("{\"id\":");
+    text.push_str(&format_number(id));
+    text.push_str(",\"type\":");
+    push_escaped(&type_text, text);
+    text.push_str(",\"props\":{");
+    text.push_str(&props_text);
+    text.push_str("},\"path\":");
+    push_escaped(&path, text);
+
+    if let Some(children_value) = &children {
+        let Some(array) = children_value.as_array() else { return None };
+
+        text.push_str(",\"children\":[");
+
+        for (index, child) in array.iter::<Value>().enumerate() {
+            if index >= MAX_ENTRIES {
+                return None;
+            }
+
+            let Ok(child) = child else { return None };
+
+            if index > 0 {
+                text.push(',');
+            }
+
+            let info = (type_text.as_str(), item_keys.as_deref(), slots.as_deref());
+
+            write_node(ctx, &child, &path, Some(info), index, depth + 1, text)?;
+        }
+
+        text.push(']');
+    }
+
+    if let Some(events_value) = &events {
+        let Some(array) = events_value.as_array() else { return None };
+
+        text.push_str(",\"events\":[");
+
+        for (index, event) in array.iter::<Value>().enumerate() {
+            if index >= MAX_ENTRIES {
+                return None;
+            }
+
+            if index > 0 {
+                text.push(',');
+            }
+
+            let Ok(event) = event else { return None };
+
+            if event.is_string() {
+                // SAFETY: read and escaped in one place, freed after.
+                unsafe {
+                    let mut len: u64 = 0;
+                    let ptr = rquickjs::qjs::JS_ToCStringLen2(ctx.as_raw().as_ptr(), &mut len, event.as_raw(), false);
+
+                    if !ptr.is_null() {
+                        let bytes = std::slice::from_raw_parts(ptr.cast::<u8>(), len as usize);
+
+                        push_json_bytes(bytes, text);
+
+                        rquickjs::qjs::JS_FreeCString(ctx.as_raw().as_ptr(), ptr);
+                    }
+                }
+            }
+        }
+
+        text.push(']');
+    }
+
+    text.push('}');
+
+    Some(())
 }
 
-// The diff over the parsed trees. `sameOwnProps` collapses to one deep
-// equality here, because both sides carry only what `JSON.stringify` would
-// keep: the writer already dropped `undefined` and functions.
-
+/// The whole render: walk the app's nodes into text, diff against the tree
+/// the window's previous call left, and answer with the patch text — or the
+/// full tree when nothing can be matched. The parsed next tree stays as that
+/// window's cache.
 fn entry<'a>(value: &'a Json, name: &str) -> Option<&'a Json> {
     value.as_object().and_then(|map| map.get(name))
 }
@@ -531,14 +569,12 @@ fn path_of(value: &Json) -> &str {
 }
 
 fn same_events(a: Option<&Json>, b: Option<&Json>) -> bool {
-    let len = |value: Option<&Json>| value.and_then(|value| value.as_array()).map(|array| array.len());
-
-    let (a, b) = (len(a), len(b));
+    let a = a.and_then(Json::as_array);
+    let b = b.and_then(Json::as_array);
 
     match (a, b) {
         (None, None) => true,
-        (Some(0), None) | (None, Some(0)) => true,
-        (Some(_), None) | (None, Some(_)) => false,
+        (Some(a), None) | (None, Some(a)) => a.is_empty(),
         (Some(a), Some(b)) => a == b,
     }
 }
@@ -599,9 +635,9 @@ fn keyed_child_ops(previous: &Json, next: &Json) -> Option<ChildOps> {
     }
 
     let before = children_by_path(before_children)?;
-    let after: Vec<&str> = after_children.iter().map(path_of).collect();
+    let after = children_by_path(after_children)?;
 
-    let in_after = |path: &str| after.iter().any(|seen| *seen == path);
+    let in_after = |path: &str| after.iter().any(|(seen, _)| seen == path);
 
     // Past this many operations one full node is cheaper than the edits.
     let limit = std::cmp::max(16, after_children.len() >> 1);
@@ -648,12 +684,13 @@ fn keyed_child_ops(previous: &Json, next: &Json) -> Option<ChildOps> {
 
         // As `order.indexOf(path, index)`: not found reads as the last slot,
         // and `order` is thrown away after the loop, as in the SDK.
-        let at = order[index..]
-            .iter()
-            .position(|seen| seen == path)
-            .map_or(order.len() - 1, |found| index + found);
+        let found = order.get(index..).unwrap_or(&[]).iter().position(|seen| seen == path);
+        let at = found.map_or(order.len().saturating_sub(1), |found| index + found);
 
-        order.remove(at);
+        if at < order.len() {
+            order.remove(at);
+        }
+
         let at = index.min(order.len());
         order.insert(at, path.to_string());
         ops.push(json!({"op": "move", "path": path, "index": index, "node": {}}));
@@ -732,23 +769,18 @@ fn diff_trees(previous: &Json, next: &Json) -> Option<Vec<Json>> {
 /// full tree when nothing can be matched. The parsed next tree stays as that
 /// window's cache.
 pub fn render<'js>(ctx: &Ctx<'js>, label: &str, nodes: &Value<'js>) -> Option<(String, String)> {
-    let names = Names::new(ctx).ok()?;
+    let Some(roots) = nodes.as_array() else { return None };
 
-    let roots = nodes.as_array()?;
     let roots: Vec<Value<'js>> = roots.iter::<Value<'js>>().collect::<Result<Vec<_>, _>>().ok()?;
 
     let mut text = String::from("[");
 
     for (index, root) in roots.iter().enumerate() {
-        let mut root_out = String::new();
-
-        write_node(&names, root, "", None, index, 0, &mut root_out)?;
-
         if index > 0 {
             text.push(',');
         }
 
-        text.push_str(&root_out);
+        write_node(ctx, root, "", None, index, 0, &mut text)?;
     }
 
     text.push(']');
@@ -779,3 +811,4 @@ pub fn render<'js>(ctx: &Ctx<'js>, label: &str, nodes: &Value<'js>) -> Option<(S
 
     Some((kind.to_string(), out))
 }
+
