@@ -4,8 +4,7 @@ import { tmpdir } from "os"
 import { join } from "path"
 import { createStorageCaps } from "../src/caps/storage.ts"
 import type { Platform } from "../src/platform.ts"
-import { createBunPlatform } from "../src/platform/bun.ts"
-import { resetAppPaths } from "../src/platform/bun-paths.ts"
+import { createNervPlatform, resetAppPaths } from "../src/platform/nerv.ts"
 
 let dir: string
 let savedData: string | undefined
@@ -32,7 +31,7 @@ afterAll(() => {
   resetAppPaths()
 })
 
-const caps = createStorageCaps(createBunPlatform())
+const caps = createStorageCaps(createNervPlatform())
 
 const call = (name: keyof typeof caps, params: unknown) => {
   const handler = caps[name]
@@ -62,7 +61,7 @@ describe("storage", () => {
 
 describe("storage durability", () => {
   const platformWith = (overrides: Partial<Platform>): Platform => {
-    return { ...createBunPlatform(), ...overrides }
+    return { ...createNervPlatform(), ...overrides }
   }
 
   test("a corrupted file is kept aside and not overwritten", async () => {
@@ -121,8 +120,8 @@ describe("storage durability", () => {
   test("an atomic write leaves no temporary files", async () => {
     const data = join(dir, "atomic-case")
 
-    await createBunPlatform().writeFileAtomic(join(data, "file.json"), "first")
-    await createBunPlatform().writeFileAtomic(join(data, "file.json"), "second")
+    await createNervPlatform().writeFileAtomic(join(data, "file.json"), "first")
+    await createNervPlatform().writeFileAtomic(join(data, "file.json"), "second")
 
     expect(readdirSync(data)).toEqual(["file.json"])
     expect(readFileSync(join(data, "file.json"), "utf8")).toBe("second")

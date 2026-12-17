@@ -3,10 +3,10 @@ import { mkdtempSync, rmSync } from "fs"
 import { tmpdir } from "os"
 import { join } from "path"
 import { installCapabilities } from "../src/caps/index.ts"
-import { createBunPlatform } from "../src/platform/bun.ts"
+import { createNervPlatform } from "../src/platform/nerv.ts"
 import { fs } from "pulsar"
 
-installCapabilities(createBunPlatform())
+installCapabilities(createNervPlatform())
 
 describe("fs capabilities", () => {
   test("write/read/append/stat/list/rename/copy/remove round trip", async () => {

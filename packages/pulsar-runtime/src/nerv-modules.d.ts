@@ -33,6 +33,10 @@ declare module "nerv:fs" {
     close(): Promise<void>
   }
 
+  export interface Watcher {
+    close(): void
+  }
+
   export interface OpenOptions {
     read?: boolean
     write?: boolean
@@ -55,4 +59,9 @@ declare module "nerv:fs" {
   export const copyFile: (from: string, to: string) => Promise<void>
   export const exists: (path: string) => Promise<boolean>
   export const open: (path: string, options?: OpenOptions) => Promise<FileHandle>
+  export const watch: (
+    path: string,
+    onEvents: (events: Array<[string, string | null]>) => void,
+    options?: { recursive?: boolean },
+  ) => Watcher
 }

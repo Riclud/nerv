@@ -1,4 +1,4 @@
-import { op } from "nerv:internal/ops"
+import { cancellableOp, op, opSync } from "nerv:internal/ops"
 
 // A path is text, or the bytes of a name that is not UTF-8, which go to the system as they are.
 const pathOf = (path) => (path instanceof Uint8Array ? path : String(path))
@@ -218,4 +218,49 @@ export const readStream = (path, range = {}) => {
     },
     { highWaterMark: 0 },
   )
+}
+
+/**
+ * Watches `path` and calls `onEvents` with each batch of `[eventType, filename]`
+ * pairs; `recursive` follows subdirectories on platforms that allow it. An open
+ * watcher keeps the program alive, and close() stops it.
+ */
+export const watch = (path, onEvents, { recursive = false } = {}) => {
+  const id = opSync("fs.watch", pathOf(path), recursive)
+
+  let cancel = null
+  let closed = false
+
+  const listen = async () => {
+    while (!closed) {
+      const waiting = cancellableOp("fs.watchNext", id)
+
+      cancel = waiting.cancel
+
+      let events
+
+      try {
+        events = await waiting.promise
+      } catch {
+        cancel = null
+
+        return
+      }
+
+      cancel = null
+      onEvents(events)
+    }
+  }
+
+  void listen()
+
+  return {
+    close: () => {
+      if (closed) return
+
+      closed = true
+      cancel?.()
+      void op("res.close", id)
+    },
+  }
 }

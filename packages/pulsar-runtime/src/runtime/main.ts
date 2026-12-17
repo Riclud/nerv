@@ -1,10 +1,9 @@
-import { existsSync, watch } from "fs"
-import { dirname, join, resolve } from "path"
-import { pathToFileURL } from "url"
+import { exists, watch } from "nerv:fs"
 import { App, setManifest } from "pulsar"
 import { createNervPlatform } from "../platform/nerv.ts"
 import { createRuntime } from "./core.ts"
 import { loadManifestFromDisk } from "./manifest.ts"
+import { dirname, join, resolve } from "./path-text.ts"
 import { runtimeInfo } from "./protocol.ts"
 import { createStdioTransport } from "./stdio.ts"
 
@@ -18,7 +17,7 @@ const transport = createStdioTransport()
 const platform = createNervPlatform()
 const bundled = process.env.PULSAR_BUNDLED === "1"
 const appDir = resolve(process.env.PULSAR_APP ?? "examples/hello")
-const manifest = loadManifestFromDisk(appDir)
+const manifest = await loadManifestFromDisk(appDir)
 
 setManifest(manifest)
 
@@ -109,9 +108,13 @@ const setupReloadWatcher = (): void => {
 
   for (const d of dirs) {
     try {
-      watch(d.path, { recursive: d.recursive }, (_event, filename) => {
-        if (!ignored(filename)) schedule()
-      })
+      watch(
+        d.path,
+        (events) => {
+          for (const [, filename] of events) if (!ignored(filename)) schedule()
+        },
+        { recursive: d.recursive },
+      )
     } catch {
       // The folder may not exist, such as an app without ui/.
     }
@@ -119,12 +122,12 @@ const setupReloadWatcher = (): void => {
 }
 
 if (!bundled) {
-  const main = manifest?.main ?? (existsSync(join(appDir, "main.tsx")) ? "main.tsx" : "main.ts")
+  const main = manifest?.main ?? ((await exists(join(appDir, "main.tsx"))) ? "main.tsx" : "main.ts")
   const entryTs = resolve(appDir, main)
-  const entry = existsSync(entryTs) ? entryTs : resolve(appDir, "main.js")
+  const entry = (await exists(entryTs)) ? entryTs : resolve(appDir, "main.js")
 
   try {
-    await import(pathToFileURL(entry).href)
+    await import(entry)
   } catch (e) {
     runtime.reportError("load " + entry, e)
   }

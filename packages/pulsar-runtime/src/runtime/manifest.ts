@@ -1,11 +1,11 @@
-import { readFileSync } from "fs"
-import { join } from "path"
+import { readText } from "nerv:fs"
+import { join } from "./path-text.ts"
 import type { AppManifest } from "pulsar"
 
-/** Read pulsar.json from disk (Bun/Node only). */
-export const loadManifestFromDisk = (appDir: string): AppManifest | null => {
+/** Read pulsar.json from disk. */
+export const loadManifestFromDisk = async (appDir: string): Promise<AppManifest | null> => {
   try {
-    const raw = readFileSync(join(appDir, "pulsar.json"), "utf8")
+    const raw = await readText(join(appDir, "pulsar.json"))
     const parsed = JSON.parse(raw) as unknown
 
     if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed as AppManifest

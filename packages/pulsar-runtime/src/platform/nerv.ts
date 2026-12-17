@@ -86,6 +86,11 @@ const opener = (url: string): { cmd: string; args: string[] } => {
 
 const ensured = new Map<string, Promise<AppPaths>>()
 
+/** Drop the memoized paths, so tests can isolate their environment. */
+export const resetAppPaths = (): void => {
+  ensured.clear()
+}
+
 const ensurePaths = async (id: string): Promise<AppPaths> => {
   const paths = computePaths(id, process.platform, home(), env)
 
@@ -98,7 +103,7 @@ const ensurePaths = async (id: string): Promise<AppPaths> => {
   return paths
 }
 
-const appPaths = (): Promise<AppPaths> => {
+export const appPaths = (): Promise<AppPaths> => {
   const id = currentAppId()
   const cached = ensured.get(id)
 
