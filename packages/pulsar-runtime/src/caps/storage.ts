@@ -28,26 +28,42 @@ export const createStorageCaps = (platform: Platform): CapRegistry => {
     return paths.data + "/" + FILE
   }
 
+  const emptyStore = (): Record<string, unknown> => {
+    return Object.create(null) as Record<string, unknown>
+  }
+
+  let cached: Record<string, unknown> | null = null
+
   const parseStore = (text: string): Record<string, unknown> | null => {
     try {
       const data: unknown = JSON.parse(text)
 
       if (typeof data !== "object" || data === null || Array.isArray(data)) return null
 
-      return data as Record<string, unknown>
+      return Object.assign(emptyStore(), data)
     } catch {
       return null
     }
   }
 
   const readStore = async (): Promise<Record<string, unknown>> => {
+    if (cached) return cached
+
     const path = await storePath()
 
-    if (!(await platform.exists(path))) return {}
+    if (!(await platform.exists(path))) {
+      cached = emptyStore()
+
+      return cached
+    }
 
     const data = parseStore(await platform.readFile(path, "utf8"))
 
-    if (data) return data
+    if (data) {
+      cached = data
+
+      return data
+    }
 
     const backup = `${path}.corrupt-${Date.now()}`
 
@@ -55,17 +71,21 @@ export const createStorageCaps = (platform: Platform): CapRegistry => {
 
     console.error(`[pulsar] storage is corrupted; moved it to ${backup}`)
 
-    return {}
+    cached = emptyStore()
+
+    return cached
   }
 
   const writeStore = async (data: Record<string, unknown>): Promise<void> => {
     await platform.writeFileAtomic(await storePath(), JSON.stringify(data, null, 2), "utf8")
+
+    cached = data
   }
 
   return {
     "storage.get": (p: { key: string }) => serial(async () => (await readStore())[p.key]),
 
-    "storage.has": (p: { key: string }) => serial(async () => p.key in (await readStore())),
+    "storage.has": (p: { key: string }) => serial(async () => Object.hasOwn(await readStore(), p.key)),
 
     "storage.set": (p: { key: string; value: unknown }) =>
       serial(async () => {
@@ -83,7 +103,7 @@ export const createStorageCaps = (platform: Platform): CapRegistry => {
       serial(async () => {
         for (const [key, value] of Object.entries(p.values)) assertSerializable(value, key)
 
-        await writeStore({ ...(await readStore()), ...p.values })
+        await writeStore(Object.assign(await readStore(), p.values))
 
         return true
       }),
@@ -92,7 +112,7 @@ export const createStorageCaps = (platform: Platform): CapRegistry => {
       serial(async () => {
         const data = await readStore()
 
-        if (!(p.key in data)) return false
+        if (!Object.hasOwn(data, p.key)) return false
 
         delete data[p.key]
         await writeStore(data)
