@@ -46,9 +46,17 @@ fn compile_only(file: &Path, args: &[String]) -> ExitCode {
         Err(error) => return fail(&format!("cannot read {}: {error}", file.display())),
     };
 
-    let modules: Rc<dyn nerv_engine::Modules> = Rc::new(modules());
+    let host = match Host::new(file, Vec::new()) {
+        Ok(host) => Rc::new(host),
+        Err(error) => return fail(&error),
+    };
 
-    let (code, bytecode) = match engine_quickjs::compile_module(modules, &name) {
+    let (mut engine, _event_loop) = match start(&host) {
+        Ok(started) => started,
+        Err(error) => return fail(&error),
+    };
+
+    let (code, bytecode) = match engine.compile_main(&name) {
         Ok(compiled) => compiled,
         Err(error) => return fail(&error),
     };

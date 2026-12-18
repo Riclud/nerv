@@ -170,23 +170,33 @@ fn to_handler(
     handler.restore(ctx)?.call((reason, origin.name()))
 }
 
-/// Compiles the module `name` to bytecode, with the code `Modules::load` gave for it, and
-/// nothing of it runs: the pair `bytecode_file_name` names the file by.
-pub fn compile_module(modules: Rc<dyn Modules>, name: &str) -> Result<(String, Vec<u8>), ScriptError> {
-    let code = modules.load(name).map_err(ScriptError::new)?;
+impl QuickJs {
+    /// Compiles the main module to bytecode without running it: the buffer
+    /// `bytecode_file_name` names, for the code `Modules::load` gave.
+    pub fn compile_main(&mut self, name: &str) -> Result<(String, Vec<u8>), ScriptError> {
+        let code = self.modules.load(name).map_err(ScriptError::new)?;
+        let modules = self.modules.clone();
 
-    let runtime = Runtime::new().map_err(|error| ScriptError::new(error.to_string()))?;
-    let context = Context::full(&runtime).map_err(|error| ScriptError::new(error.to_string()))?;
+        let bytecode = self.context.with(|ctx| {
+            let compiled = modules::declare(&ctx, name, code.clone(), true)
+                .and_then(|module| module.write(WriteOptions::default()));
 
-    let bytecode = context
-        .with(|ctx| {
-            let module = modules::declare(&ctx, name, code.clone(), false)?;
+            match compiled {
+                Ok(bytecode) => Ok(bytecode),
+                Err(error) => {
+                    let caught = ctx.catch();
+                    let message = caught
+                        .as_object()
+                        .and_then(|object| object.get::<_, String>("stack").ok())
+                        .unwrap_or_else(|| error.to_string());
 
-            module.write(WriteOptions::default())
-        })
-        .map_err(|error| ScriptError::new(error.to_string()))?;
+                    Err(ScriptError::new(message))
+                }
+            }
+        })?;
 
-    Ok((code, bytecode))
+        Ok((code, bytecode))
+    }
 }
 
 impl Engine for QuickJs {
