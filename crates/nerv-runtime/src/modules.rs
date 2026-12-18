@@ -116,8 +116,30 @@ impl FileModules {
     // A file named by the hash of what was compiled and by which nerv, so a changed file or
     // another nerv never reads the wrong one.
     fn cache_file(&self, name: &str, code: &str) -> Option<PathBuf> {
-        Some(self.cache.as_ref()?.join(bytecode_file_name(name, code)))
+        Some(self.cache.as_ref()?.join(bytecode_file_name(&stable_name(name), code)))
     }
+}
+
+/// The name bytecode is keyed by: a module under PULSAR_ROOT is named relative to it, so
+/// the same file has the same name on every machine the app is installed on.
+pub fn stable_name(name: &str) -> String {
+    let Some(root) = std::env::var_os("PULSAR_ROOT").map(PathBuf::from) else {
+        return name.to_string();
+    };
+
+    // Module names are canonical, so the root is compared in its canonical form too
+    // (a symlinked home or a Windows \\?\ prefix would otherwise never match).
+    let root = std::fs::canonicalize(&root).unwrap_or(root);
+
+    let Ok(relative) = Path::new(name).strip_prefix(&root) else {
+        return name.to_string();
+    };
+
+    relative
+        .components()
+        .map(|part| part.as_os_str().to_string_lossy().into_owned())
+        .collect::<Vec<_>>()
+        .join("/")
 }
 
 /// Bumped when the way bytecode is serialized changes shape, so old files are ignored.
@@ -264,7 +286,7 @@ impl Modules for FileModules {
     }
 
     fn bytecode(&self, name: &str, code: &str) -> Option<Vec<u8>> {
-        let file = bytecode_file_name(name, code);
+        let file = bytecode_file_name(&stable_name(name), code);
 
         if let Some(dir) = &self.bytecode_dir
             && let Ok(bytes) = std::fs::read(dir.join(&file))

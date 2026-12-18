@@ -4,6 +4,7 @@ mod console;
 mod control;
 mod globals;
 mod inspect;
+mod json;
 mod jsnum;
 mod modules;
 mod ops;
@@ -20,6 +21,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use nerv_engine::{Completion, Engine, Modules, Output, Scheduler, ScriptError, Stop, SyncOps};
+use rquickjs::module::{Module, WriteOptions};
 use rquickjs::promise::PromiseState;
 use rquickjs::{Context, Ctx, Error, Persistent, Promise, Runtime, Value};
 
@@ -168,11 +170,51 @@ fn to_handler(
     handler.restore(ctx)?.call((reason, origin.name()))
 }
 
+/// Compiles the module `name` to bytecode, with the code `Modules::load` gave for it, and
+/// nothing of it runs: the pair `bytecode_file_name` names the file by.
+pub fn compile_module(modules: Rc<dyn Modules>, name: &str) -> Result<(String, Vec<u8>), ScriptError> {
+    let code = modules.load(name).map_err(ScriptError::new)?;
+
+    let runtime = Runtime::new().map_err(|error| ScriptError::new(error.to_string()))?;
+    let context = Context::full(&runtime).map_err(|error| ScriptError::new(error.to_string()))?;
+
+    let bytecode = context
+        .with(|ctx| {
+            let module = modules::declare(&ctx, name, code.clone(), false)?;
+
+            module.write(WriteOptions::default())
+        })
+        .map_err(|error| ScriptError::new(error.to_string()))?;
+
+    Ok((code, bytecode))
+}
+
 impl Engine for QuickJs {
     fn run_main(&mut self, name: &str) -> Result<(), Stop> {
         let code = self.modules.load(name).map_err(ScriptError::new)?;
+        let modules = self.modules.clone();
+
         let promise = self.turn(|ctx| {
-            let (_, promise) = modules::declare(ctx, name, code, true)?.eval()?;
+            let declared = match modules
+                .bytecode(name, &code)
+                .and_then(|bytecode| {
+                    // SAFETY: the bytecode comes from this engine's own writer, and the
+                    // context is alive for the value it makes.
+                    unsafe { Module::load(ctx.clone(), &bytecode) }.ok()
+                }) {
+                Some(module) => modules::declare_meta(ctx, module, name, true)?,
+                None => {
+                    let module = modules::declare(ctx, name, code.clone(), true)?;
+
+                    if let Ok(bytecode) = module.write(WriteOptions::default()) {
+                        modules.keep_bytecode(name, &code, &bytecode);
+                    }
+
+                    module
+                }
+            };
+
+            let (_, promise) = declared.eval()?;
 
             Ok(Persistent::save(ctx, promise))
         })?;

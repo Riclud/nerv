@@ -11,13 +11,15 @@ use engine_quickjs::{Embedding, QuickJs};
 use nerv_engine::{Output, ScriptError, Stream};
 use nerv_runtime::{Envelope, EventLoop, FileModules, Host, Launcher, Link};
 
-const USAGE: &str =
-    "usage: nerv run <file> [args...]\n       nerv <file> [args...]\n       nerv test [path...]";
+const USAGE: &str = "usage: nerv run <file> [args...]\n       nerv run <file> --compile-only [--out <dir>]\n       nerv <file> [args...]\n       nerv test [path...]";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
 
     match args.as_slice() {
+        [command, file, rest @ ..] if command == "run" && rest.iter().any(|arg| arg == "--compile-only") => {
+            compile_only(Path::new(file), rest)
+        }
         [command, file, script_args @ ..] if command == "run" => {
             run(Path::new(file), script_args.to_vec())
         }
@@ -28,6 +30,70 @@ fn main() -> ExitCode {
         }
         _ => usage(),
     }
+}
+
+/// `nerv run <file> --compile-only [--out <dir>]`: writes the module's bytecode into `dir`
+/// (`PULSAR_BYTECODE_DIR` when `--out` is missing), under the name the runtime reads it by,
+/// and prints its path. Nothing of the script runs.
+fn compile_only(file: &Path, args: &[String]) -> ExitCode {
+    let Some(out) = out_dir(args) else {
+        return usage();
+    };
+
+    // The runtime names a module by its canonical path, so the same path is compiled.
+    let name = match std::fs::canonicalize(file) {
+        Ok(path) => path.to_string_lossy().into_owned(),
+        Err(error) => return fail(&format!("cannot read {}: {error}", file.display())),
+    };
+
+    let modules: Rc<dyn nerv_engine::Modules> = Rc::new(modules());
+
+    let (code, bytecode) = match engine_quickjs::compile_module(modules, &name) {
+        Ok(compiled) => compiled,
+        Err(error) => return fail(&error),
+    };
+
+    let target = out.join(nerv_runtime::bytecode_file_name(&nerv_runtime::stable_name(&name), &code));
+
+    if let Err(error) = write_atomically(&target, &bytecode) {
+        return fail(&format!("cannot write {}: {error}", target.display()));
+    }
+
+    println!("{}", target.display());
+
+    ExitCode::SUCCESS
+}
+
+fn out_dir(args: &[String]) -> Option<std::path::PathBuf> {
+    let mut args = args.iter();
+
+    while let Some(arg) = args.next() {
+        if arg == "--out" {
+            return args.next().map(std::path::PathBuf::from);
+        }
+
+        if let Some(dir) = arg.strip_prefix("--out=") {
+            return Some(std::path::PathBuf::from(dir));
+        }
+    }
+
+    std::env::var_os("PULSAR_BYTECODE_DIR").map(std::path::PathBuf::from)
+}
+
+fn write_atomically(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let partial = file.with_extension(format!("{}.part", std::process::id()));
+
+    let written = file
+        .parent()
+        .map_or(Ok(()), std::fs::create_dir_all)
+        .and_then(|()| std::fs::write(&partial, bytes))
+        .and_then(|()| std::fs::rename(&partial, file));
+
+    if written.is_err() {
+        let _ = std::fs::remove_file(&partial);
+    }
+
+    written
 }
 
 fn run(file: &Path, args: Vec<String>) -> ExitCode {

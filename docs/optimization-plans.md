@@ -86,3 +86,40 @@ with `bench/core.ts` and the regression suite. Risk: medium-high.
 1. A and B now: small, measured, no protocol change.
 2. E after them: the biggest gain that needs no engine change.
 3. C, D, F last: each is an architecture change with its own risk.
+
+## AOT bytecode: where it stands
+
+Done in nerv:
+
+- `PULSAR_BYTECODE_DIR` is read before the user cache; file names are
+  `nerv-<version>-<format>-<sha256>.qbc` (`crates/nerv-runtime/src/modules.rs`).
+- Names are keyed relative to `PULSAR_ROOT` (`stable_name`), so the shipped
+  file matches on every machine; the root is canonicalized like module names.
+  The buildId is no longer part of the key, so it can be hashed after the
+  bytecode exists.
+- `run_main` reads bytecode for the main module too, not only imports
+  (`crates/engine-quickjs/src/lib.rs`), and writes what it compiles back.
+- `nerv run <file> --compile-only [--out <dir>]` writes the module's bytecode
+  under that name; measured on a 4000-line module: 180 ms without the shipped
+  bytecode, 79 ms with it.
+
+Left in pulsar: `packNerv` writes the bundle to the assembly dir, runs
+`nerv run runtime.mjs --compile-only` with `PULSAR_ROOT = realpath(assembly)`
+and `--out assembly/bytecode`, packs `bytecode/` beside `runtime.mjs`, and
+the launcher sets `PULSAR_BYTECODE_DIR=<root>/bytecode`. Dev skips it (the
+runtime sources load from the checkout).
+
+Lesson from the suite: the key holds nerv's version, not a build id, so two
+different engine builds of 0.1.0 share cache entries. A stale dev cache made
+a text import fail until it was cleared; bump the format or clear the cache
+when the engine changes.
+
+## Parity sweep (both ui walks against the SDK)
+
+The one mismatch that hits ordinary data in both walks: the JSON fallback
+compares props as a map, while the SDK's `JSON.stringify` is order-sensitive
+(`{x:1,y:2}` vs `{y:2,x:1}`: SDK patches, nerv does not). Next: `toJSON` and
+boxed primitives in the raw walk's node text, `Uint8Array` vs an index-keyed
+object in the value walk, and `diff` leaving a stale cache after a null.
+The rest (array holes in events, non-string paths) is reachable only with
+hand-built trees.

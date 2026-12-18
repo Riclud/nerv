@@ -119,7 +119,7 @@ fn wrong_arguments_print_usage() {
         assert_eq!(output.status.code(), Some(2));
         assert_eq!(
             text(&output.stderr),
-            "usage: nerv run <file> [args...]\n       nerv <file> [args...]\n       nerv test [path...]\n"
+            "usage: nerv run <file> [args...]\n       nerv run <file> --compile-only [--out <dir>]\n       nerv <file> [args...]\n       nerv test [path...]\n"
         );
     }
 }
