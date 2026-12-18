@@ -17,26 +17,28 @@ projects, each its own session.
 - After the render fixes: unit, embedded, embedded-qml, error-overlay,
   image-cache, smoke and layout are green; desktop regressions pass singly.
 
-## Immediate, next session (with agents)
+## Immediate items: closed
+
+Both landed in `39290d0`; re-verified after the fact (engine-compare rerun,
+full suite green).
 
 ### A. Batched APIs by default (the measured lever)
 
-Already: `storage.setMany`, `sqlite transaction()`, one UI tree per frame,
-`fs.readStream`.
-
-To add or use: `fs.readMany`/`writeMany` (one op for many paths), a sqlite
-bulk-insert helper, batched `remove`/`copy`, and the docs pointing at the
-batched form first. Measure every addition with `examples/engine-compare`.
+`fs.readMany`/`writeMany`/`removeMany`/`copyMany`, `sqlite.runMany` (one
+preparation, its own transaction, the whole batch rolled back on error) with
+`Statement.runMany(rows)` and `db.runMany(sql, rows)`, and the nerv platform's
+recursive copy does one `copyMany` instead of an op per file. The README shows
+the batched forms first. `examples/engine-compare` keeps the numbers: 1000
+small files write 42→10 ms, read 36→8 ms, remove 33→6 ms; 20000 inserts
+75→18 ms.
 
 ### B. WTF-8 exactness at the boundary
 
-`render.rs push_json_bytes` already escapes lone surrogates as `\uXXXX`,
-keeping keys distinct. What is left: rquickjs `String::to_string()` returns
-Err on lone surrogates, so `ui.rs node_json`/`path_of`, and `render.rs`
-key/type/slots/itemKeys lose them (a key falls back to its index). Fix
-direction: read WTF-8 bytes instead of a Rust String, escape as JSON does,
-and keep one helper shared by both walks. Verify with a test whose props and
-keys hold `\ud800`.
+`json.rs` is the one helper both walks share: `wtf8` hands over the engine's
+bytes, `push_json_bytes` escapes a lone surrogate as `\uXXXX` as JSON does.
+`ui.rs node_json`/`path_of` and `render.rs` key/type/slots/itemKeys go through
+it, so a `\ud800` key or path stays distinct instead of falling back to its
+index. Tests: the helper's unit tests, `tests/js/ui-diff.js`, `render.test.ts`.
 
 ## Deeper projects (one session each)
 
@@ -83,9 +85,8 @@ with `bench/core.ts` and the regression suite. Risk: medium-high.
 
 ## Order
 
-1. A and B now: small, measured, no protocol change.
-2. E after them: the biggest gain that needs no engine change.
-3. C, D, F last: each is an architecture change with its own risk.
+1. A and B are closed; E is next: the biggest gain that needs no engine change.
+2. C, D, F last: each is an architecture change with its own risk.
 
 ## AOT bytecode: where it stands
 
@@ -103,16 +104,19 @@ Done in nerv:
   under that name; measured on a 4000-line module: 180 ms without the shipped
   bytecode, 79 ms with it.
 
-Left in pulsar: `packNerv` writes the bundle to the assembly dir, runs
-`nerv run runtime.mjs --compile-only` with `PULSAR_ROOT = realpath(assembly)`
-and `--out assembly/bytecode`, packs `bytecode/` beside `runtime.mjs`, and
-the launcher sets `PULSAR_BYTECODE_DIR=<root>/bytecode`. Dev skips it (the
-runtime sources load from the checkout).
+Done in pulsar (`1465e86`): `packNerv` writes the bundle to the assembly dir,
+runs `nerv run runtime.mjs --compile-only` with `PULSAR_ROOT =
+realpath(assembly)` and `--out assembly/bytecode`, packs `bytecode/` beside
+`runtime.mjs`, and the launcher sets `PULSAR_BYTECODE_DIR=<root>/bytecode`.
+Dev skips it (the runtime sources load from the checkout).
 
 Lesson from the suite: the key holds nerv's version, not a build id, so two
-different engine builds of 0.1.0 share cache entries. A stale dev cache made
-a text import fail until it was cleared; bump the format or clear the cache
-when the engine changes.
+different engine builds of 0.1.0 share cache entries; clear the cache when
+the engine changes. The text-import failure that first suggested this was
+not staleness, though: quickjs dropped import attributes when a module was
+read back from bytecode, so EVERY warm cache broke `with { type: "text" }`.
+Fixed in `e18f22c`: modules serialize their attributes, BC_VERSION is 30 and
+nerv's BYTECODE_FORMAT is 2.
 
 ## Bytecode passes: closed
 
