@@ -114,6 +114,21 @@ different engine builds of 0.1.0 share cache entries. A stale dev cache made
 a text import fail until it was cleared; bump the format or clear the cache
 when the engine changes.
 
+## Bytecode passes: closed
+
+The three PrimJS passes are in `third_party/rquickjs-sys/quickjs/quickjs.c`
+(constant folding, TDZ check downgrade with dead `set_loc_uninitialized`
+removal, frequency reordering), and the JS suite passes 89/89 on a rebuilt
+engine. A clean A/B (two release builds, two runs each on `compute.js` and
+`bench/core.ts`) found no reproducible speed win: the best runs were better
+(arith 168 vs 192 ms, objects 69 vs 85 ms) but the second runs overlapped and
+the bridge numbers did not move. The passes stay for smaller bytecode and
+fewer checks; no speed is claimed. A real verdict needs a startup.sh-style
+stand with many interleaved runs.
+
+Next engine experiment if wanted: inline caching for property access, the
+one place the gap to bun is largest (16x on the fields loop).
+
 ## Parity sweep (both ui walks against the SDK)
 
 The one mismatch that hits ordinary data in both walks: the JSON fallback
