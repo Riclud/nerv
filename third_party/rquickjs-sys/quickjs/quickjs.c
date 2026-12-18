@@ -36216,6 +36216,123 @@ static void put_short_code(DynBuf *bc_out, int op, int idx)
     dbuf_put_u16(bc_out, idx);
 }
 
+/* Downgrades the TDZ checks that cannot fail: a local or closure variable that
+   is surely initialized on every path reaching the check. The tracked state is
+   linear and conservative: every jump target resets it, and so does ret. Only
+   the opcode byte is rewritten, so no offset moves. */
+static void tdz_optimize(JSContext *ctx, JSFunctionDef *s)
+{
+    const int len = s->byte_code.size;
+    uint8_t *buf = s->byte_code.buf;
+    const int loc_count = s->var_count;
+    const int ref_count = s->closure_var_count;
+    uint8_t *loc_init;
+    uint8_t *ref_init;
+    int pos;
+
+    if (loc_count <= 0 && ref_count <= 0)
+        return;
+
+    loc_init = js_mallocz(ctx, loc_count > 0 ? loc_count : 1);
+    ref_init = js_mallocz(ctx, ref_count > 0 ? ref_count : 1);
+
+    if (!loc_init || !ref_init) {
+        js_free(ctx, loc_init);
+        js_free(ctx, ref_init);
+        return;
+    }
+
+    for (pos = 0; pos < len;) {
+        const int op = buf[pos];
+        const int size = opcode_info[op].size;
+
+        if (pos + size > len)
+            break;
+
+        switch (op) {
+        case OP_label:
+            {
+                const int label = get_u32(buf + pos + 1);
+
+                if (label < s->label_count && s->label_slots[label].ref_count > 0) {
+                    memset(loc_init, 0, loc_count);
+                    memset(ref_init, 0, ref_count);
+                }
+            }
+            break;
+        case OP_ret:
+            memset(loc_init, 0, loc_count);
+            memset(ref_init, 0, ref_count);
+            break;
+        case OP_set_loc_uninitialized:
+            {
+                const int idx = get_u16(buf + pos + 1);
+
+                if (idx < loc_count)
+                    loc_init[idx] = 0;
+            }
+            break;
+        case OP_put_loc:
+        case OP_put_loc_check_init:
+            {
+                const int idx = get_u16(buf + pos + 1);
+
+                if (idx < loc_count)
+                    loc_init[idx] = 1;
+            }
+            break;
+        case OP_put_loc_check:
+            {
+                const int idx = get_u16(buf + pos + 1);
+
+                if (idx < loc_count) {
+                    if (loc_init[idx])
+                        buf[pos] = OP_put_loc;
+
+                    loc_init[idx] = 1;
+                }
+            }
+            break;
+        case OP_get_loc_check:
+            {
+                const int idx = get_u16(buf + pos + 1);
+
+                if (idx < loc_count && loc_init[idx])
+                    buf[pos] = OP_get_loc;
+            }
+            break;
+        case OP_put_var_ref_check_init:
+        case OP_put_var_ref_check:
+            {
+                const int idx = get_u16(buf + pos + 1);
+
+                if (idx < ref_count) {
+                    if (op == OP_put_var_ref_check && ref_init[idx])
+                        buf[pos] = OP_put_var_ref;
+
+                    ref_init[idx] = 1;
+                }
+            }
+            break;
+        case OP_get_var_ref_check:
+            {
+                const int idx = get_u16(buf + pos + 1);
+
+                if (idx < ref_count && ref_init[idx])
+                    buf[pos] = OP_get_var_ref;
+            }
+            break;
+        default:
+            break;
+        }
+
+        pos += size;
+    }
+
+    js_free(ctx, loc_init);
+    js_free(ctx, ref_init);
+}
+
 /* peephole optimizations and resolve goto/labels */
 static __exception int resolve_labels(JSContext *ctx, JSFunctionDef *s)
 {
@@ -37541,6 +37658,8 @@ static JSValue js_create_function(JSContext *ctx, JSFunctionDef *fd)
         printf("\n");
     }
 #endif
+
+    tdz_optimize(ctx, fd);
 
     if (resolve_labels(ctx, fd))
         goto fail;
