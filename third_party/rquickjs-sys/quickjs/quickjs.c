@@ -36216,6 +36216,120 @@ static void put_short_code(DynBuf *bc_out, int op, int idx)
     dbuf_put_u16(bc_out, idx);
 }
 
+static int tdz_can_skip_op(const JSFunctionDef *s, const uint8_t *buf, int pos,
+                           int idx)
+{
+    const int op = buf[pos];
+
+    /* The temporary opcodes share the short opcodes' values, and only the
+       temporary ones exist before resolve_labels. */
+    if (op >= OP_TEMP_START) {
+        if (op == OP_label) {
+            const int label = get_u32(buf + pos + 1);
+
+            return label >= s->label_count || s->label_slots[label].ref_count == 0;
+        }
+
+        return op == OP_source_loc;
+    }
+
+    switch (op) {
+    case OP_nop:
+    case OP_drop:
+    case OP_nip:
+    case OP_nip1:
+    case OP_dup:
+    case OP_dup1:
+    case OP_dup2:
+    case OP_dup3:
+    case OP_insert2:
+    case OP_insert3:
+    case OP_insert4:
+    case OP_perm3:
+    case OP_perm4:
+    case OP_perm5:
+    case OP_swap:
+    case OP_swap2:
+    case OP_rot3l:
+    case OP_rot3r:
+    case OP_rot4l:
+    case OP_rot5l:
+    case OP_push_i32:
+    case OP_push_const:
+    case OP_push_atom_value:
+    case OP_undefined:
+    case OP_null:
+    case OP_push_false:
+    case OP_push_true:
+    case OP_push_minus1:
+    case OP_push_0:
+    case OP_push_1:
+    case OP_push_2:
+    case OP_push_3:
+    case OP_push_4:
+    case OP_push_5:
+    case OP_push_6:
+    case OP_push_7:
+    case OP_push_empty_string:
+        return 1;
+    case OP_get_loc:
+    case OP_put_loc:
+    case OP_set_loc:
+    case OP_set_loc_uninitialized:
+        return get_u16(buf + pos + 1) != idx;
+    default:
+        return 0;
+    }
+}
+
+/* True when the value set_loc_uninitialized would store is surely
+   overwritten before anything can read it: a straight-line scan to the
+   first write, stopping at anything that can observe the slot. */
+static int tdz_set_uninit_is_dead(const JSFunctionDef *s, int pos, int idx)
+{
+    const int len = s->byte_code.size;
+    const uint8_t *buf = s->byte_code.buf;
+    int pos1;
+
+    if (s->vars[idx].is_captured)
+        return 0;
+
+    pos1 = pos + opcode_info[OP_set_loc_uninitialized].size;
+    while (pos1 < len) {
+        const int op = buf[pos1];
+        const int size = opcode_info[op].size;
+
+        if (pos1 + size > len)
+            break;
+
+        switch (op) {
+        case OP_put_loc:
+        case OP_set_loc:
+            if (get_u16(buf + pos1 + 1) == idx)
+                return 1;
+            break;
+        case OP_get_loc:
+        case OP_get_loc_check:
+        case OP_put_loc_check:
+        case OP_put_loc_check_init:
+        case OP_set_loc_uninitialized:
+        case OP_close_loc:
+            if (get_u16(buf + pos1 + 1) == idx)
+                return 0;
+            break;
+        default:
+            break;
+        }
+
+        if (!tdz_can_skip_op(s, buf, pos1, idx))
+            return 0;
+
+        pos1 += size;
+    }
+
+    return 0;
+}
+
 /* Downgrades the TDZ checks that cannot fail: a local or closure variable that
    is surely initialized on every path reaching the check. The tracked state is
    linear and conservative: every jump target resets it, and so does ret. Only
@@ -36268,8 +36382,12 @@ static void tdz_optimize(JSContext *ctx, JSFunctionDef *s)
             {
                 const int idx = get_u16(buf + pos + 1);
 
-                if (idx < loc_count)
+                if (idx < loc_count) {
+                    if (tdz_set_uninit_is_dead(s, pos, idx))
+                        memset(buf + pos, OP_nop, size);
+
                     loc_init[idx] = 0;
+                }
             }
             break;
         case OP_put_loc:
