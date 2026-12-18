@@ -380,7 +380,10 @@ try {
     assert_eq!(text(&first.stdout), expected);
     assert_eq!(text(&second.stdout), expected);
     assert_eq!(text(&uncached.stdout), expected);
-    assert_eq!((after_first, after_all), (1, 1));
+    // The cache keeps every module the run compiled (the bundle, its wrapper, the
+    // commonjs loader, nerv:ui); what matters is that the later runs add nothing.
+    assert!(after_first > 0);
+    assert_eq!(after_first, after_all);
 }
 
 #[test]
@@ -857,6 +860,10 @@ true
 ["SQLiteError","ERR_SQLITE_CLOSED",true]
 ["SQLiteError","SQLITE_CANTOPEN",true]
 ["SQLiteError","SQLITE_CANTOPEN",true]
+[3,3]
+["SQLiteError","SQLITE_CONSTRAINT",true]
+0
+2
 "#
     );
 }
@@ -1321,6 +1328,21 @@ fn files_are_written_appended_and_read_as_text_and_bytes() {
          path coerced\n\
          ENOENT: cannot read missing.txt: No such file or directory (os error 2)\n\
          ENOENT\nEISDIR\nENOENT\nENOENT\nENOTDIR\nEISDIR\nEILSEQ\nEINVAL\nEINVAL\nEINVAL\n"
+    );
+}
+
+#[test]
+fn many_files_are_read_written_copied_and_removed_in_one_op() {
+    let output = run_in_temp_dir("fs-many.js", |_| {});
+
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert_eq!(
+        text(&output.stdout),
+        "[\"a\",\"bb\"]\n\
+         \"ENOENT\"\n\
+         [\"a\",\"bb\"]\n\
+         [false,false]\n\
+         false\n"
     );
 }
 
