@@ -1,0 +1,51 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            platform: linux-x64
+          - os: ubuntu-24.04-arm
+            platform: linux-arm64
+          - os: macos-latest
+            platform: macos-arm64
+          - os: macos-15-intel
+            platform: macos-x64
+          - os: windows-latest
+            platform: windows-x64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Build the nerv binary
+        run: cargo build --release -p nerv-cli
+
+      - name: Package
+        shell: bash
+        run: |
+          mkdir -p dist
+
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            cp target/release/nerv.exe dist/nerv.exe
+            (cd dist && 7z a nerv-${{ matrix.platform }}.zip nerv.exe)
+          else
+            cp target/release/nerv dist/nerv
+            tar -czf dist/nerv-${{ matrix.platform }}.tar.gz -C dist nerv
+          fi
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/nerv-*
+          generate_release_notes: true
