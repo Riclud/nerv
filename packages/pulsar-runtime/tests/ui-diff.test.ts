@@ -140,4 +140,36 @@ describe("the accelerated ui diff", () => {
 
     expect(nervUi.diff(left, right)).toEqual([])
   })
+
+  test("keeps the prop order JSON.stringify sees", () => {
+    if (!nervUi) {
+      expect(nervUi).toBeUndefined()
+
+      return
+    }
+
+    const node = (props: Record<string, unknown>) => [{ path: "/", type: "t", props }]
+
+    const left = node({ data: { x: 1, y: 2 } })
+    const right = node({ data: { y: 2, x: 1 } })
+
+    expect(nervUi.diff(left, right)).not.toEqual([])
+    expect(nervUi.diff(left, node({ data: { x: 1, y: 2 } }))).toEqual([])
+  })
+
+  test("reads a Uint8Array as the object JSON.stringify writes", () => {
+    if (!nervUi) {
+      expect(nervUi).toBeUndefined()
+
+      return
+    }
+
+    const node = (props: Record<string, unknown>) => [{ path: "/", type: "t", props }]
+
+    const bytes = node({ data: new Uint8Array([1, 2]) })
+    const object = node({ data: { 0: 1, 1: 2 } })
+
+    expect(nervUi.diff(bytes, object)).toEqual([])
+    expect(nervUi.diff(object, bytes)).toEqual([])
+  })
 })

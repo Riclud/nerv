@@ -143,7 +143,9 @@ fn json_same<'js>(left: &Value<'js>, right: &Value<'js>, depth: usize) -> bool {
     left.strict_eq(right)
 }
 
-/// Deep equality of two prop maps the way `JSON.stringify` sees them.
+/// Deep equality of two prop maps the way `JSON.stringify` sees them: the
+/// entries it drops are skipped, and the rest compare in order, as the text
+/// is ordered.
 fn props_json_same<'js>(
     a: &[(Value<'js>, Value<'js>)],
     b: &[(Value<'js>, Value<'js>)],
@@ -151,18 +153,20 @@ fn props_json_same<'js>(
 ) -> bool {
     let dropped = |value: &Value<'_>| value.is_undefined() || value.is_function() || value.is_symbol();
 
-    let live = |entries: &[(Value, Value)]| entries.iter().filter(|(_, v)| !dropped(v)).count();
+    let mut a = a.iter().filter(|(_, v)| !dropped(v));
+    let mut b = b.iter().filter(|(_, v)| !dropped(v));
 
-    if live(a) != live(b) {
-        return false;
+    loop {
+        match (a.next(), b.next()) {
+            (None, None) => return true,
+            (Some((key, value)), Some((other, item))) => {
+                if !key.strict_eq(other) || !json_same(value, item, depth + 1) {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
     }
-
-    a.iter()
-        .filter(|(_, v)| !dropped(v))
-        .all(|(key, value)| {
-            b.iter()
-                .any(|(k2, v2)| !dropped(v2) && key.strict_eq(k2) && json_same(value, v2, depth + 1))
-        })
 }
 
 /// As the SDK's `sameEvents`: two missing or empty lists are equal, and a

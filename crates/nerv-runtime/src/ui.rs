@@ -80,24 +80,51 @@ fn json_same(left: &Value, right: &Value) -> bool {
             a.len() == b.len() && a.iter().zip(b).all(|(x, y)| json_same(x, y))
         }
         (Value::Object(a), Value::Object(b)) => same_entries_ignoring_undefined(a, b),
+        (Value::Bytes(bytes), Value::Object(entries)) | (Value::Object(entries), Value::Bytes(bytes)) => {
+            bytes_same_as_entries(bytes, entries)
+        }
         _ => left == right,
     }
 }
 
-/// Deep equality of two prop maps the way `JSON.stringify` sees them.
-fn same_entries_ignoring_undefined(a: &Entries, b: &Entries) -> bool {
-    let live = a.iter().filter(|(_, v)| !matches!(v, Value::Undefined)).count();
+/// A typed array vs an object as `JSON.stringify` sees them: the bytes become
+/// the index entries `{"0":…,"1":…}`, so an index-keyed object is the same.
+fn bytes_same_as_entries(bytes: &[u8], entries: &Entries) -> bool {
+    let mut live = entries.iter().filter(|(_, value)| !matches!(value, Value::Undefined));
 
-    if live != b.iter().filter(|(_, v)| !matches!(v, Value::Undefined)).count() {
-        return false;
+    for (index, byte) in bytes.iter().enumerate() {
+        let Some((key, value)) = live.next() else { return false };
+
+        if key != &index.to_string() {
+            return false;
+        }
+
+        if !json_same(&Value::Number(f64::from(*byte)), value) {
+            return false;
+        }
     }
 
-    a.iter()
-        .filter(|(_, v)| !matches!(v, Value::Undefined))
-        .all(|(key, value)| {
-            b.iter()
-                .any(|(k2, v2)| k2 == key && !matches!(v2, Value::Undefined) && json_same(value, v2))
-        })
+    live.next().is_none()
+}
+
+/// Deep equality of two prop maps the way `JSON.stringify` sees them: the
+/// entries it drops are skipped, and the rest compare in order, as the text
+/// is ordered.
+fn same_entries_ignoring_undefined(a: &Entries, b: &Entries) -> bool {
+    let mut a = a.iter().filter(|(_, v)| !matches!(v, Value::Undefined));
+    let mut b = b.iter().filter(|(_, v)| !matches!(v, Value::Undefined));
+
+    loop {
+        match (a.next(), b.next()) {
+            (None, None) => return true,
+            (Some((key, value)), Some((other, item))) => {
+                if key != other || !json_same(value, item) {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+    }
 }
 
 fn same_events(a: Option<&[Value]>, b: Option<&[Value]>) -> bool {
@@ -336,28 +363,28 @@ fn store(next: Value) {
 /// cannot be matched (a top path differs, or the roots changed shape).
 /// `next` stays as the cache for the next rerender.
 pub fn diff(previous: Value, next: Value) -> Result<Value, OpError> {
-    let (prev_roots, next_roots) = match (&previous, &next) {
-        (Value::Array(a), Value::Array(b)) => (a, b),
-        _ => return Ok(Value::Null),
-    };
+    let patches = match (&previous, &next) {
+        (Value::Array(a), Value::Array(b))
+            if a.len() == b.len()
+                && a.iter().zip(b).all(|(before, after)| path_of(before) == path_of(after)) =>
+        {
+            let mut patches = Vec::new();
 
-    if prev_roots.len() != next_roots.len() {
-        return Ok(Value::Null);
-    }
+            for (before, after) in a.iter().zip(b) {
+                diff_node(before, after, &mut patches);
+            }
 
-    let mut patches = Vec::new();
-
-    for (before, after) in prev_roots.iter().zip(next_roots) {
-        if path_of(before) != path_of(after) {
-            return Ok(Value::Null);
+            Some(patches)
         }
-
-        diff_node(before, after, &mut patches);
-    }
+        _ => None,
+    };
 
     store(next);
 
-    Ok(Value::Array(patches))
+    match patches {
+        Some(patches) => Ok(Value::Array(patches)),
+        None => Ok(Value::Null),
+    }
 }
 
 /// Diff against the tree the previous call left behind: the JS side says the

@@ -173,3 +173,51 @@ test("child paths that differ only by a lone surrogate stay apart", () => {
   expect(raw).toContain('"op":"move"')
   expect(raw).toContain("/a/\\udc00")
 })
+
+test("reordered prop keys patch in the raw walk, as JSON.stringify sees them", () => {
+  if (!ui) return
+  const before = [node("/a", { data: { x: 1, y: 2 } })]
+  const after = [node("/a", { data: { y: 2, x: 1 } })]
+
+  const { raw } = ui.diffRaw(before, after)
+  const patches = JSON.parse(raw)
+
+  expect(patches.length).toBe(1)
+  expect(patches[0].shallow).toBe(true)
+})
+
+test("reordered prop keys patch in the value walk, as JSON.stringify sees them", () => {
+  if (!ui) return
+  const before = [node("/a", { data: { x: 1, y: 2 } })]
+  const after = [node("/a", { data: { y: 2, x: 1 } })]
+
+  const patches = ui.diff(before, after)
+
+  expect(patches.length).toBe(1)
+  expect(patches[0].shallow).toBe(true)
+})
+
+test("a typed array equals the index-keyed object JSON.stringify writes for it", () => {
+  if (!ui) return
+  const bytes = [node("/a", { data: new Uint8Array([1, 2]) })]
+  const object = [node("/a", { data: { 0: 1, 1: 2 } })]
+
+  expect(ui.diff(bytes, object)).toEqual([])
+  expect(ui.diff(object, bytes)).toEqual([])
+})
+
+test("a null diff still caches the tree it compared", () => {
+  if (!ui) return
+
+  const seed = [node("/seed", { t: 0 })]
+
+  ui.diff(seed, seed)
+
+  const unmatched = [node("/other", { t: 1 })]
+
+  expect(ui.diff([node("/first", { t: 1 })], unmatched)).toBe(null)
+
+  const later = [node("/other", { t: 2 })]
+
+  expect(apply(unmatched, ui.diff(unmatched, later))).toEqual(later)
+})
