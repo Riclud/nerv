@@ -6,6 +6,7 @@
 
 use rquickjs::{Ctx, Value};
 
+use crate::json::{json_bytes, push_json_bytes, wtf8};
 use crate::jsnum::format_number;
 
 const MAX_DEPTH: usize = 64;
@@ -227,26 +228,27 @@ fn path_value<'js>(value: &Value<'js>) -> Option<Value<'js>> {
         .filter(|path| path.is_string())
 }
 
-fn path_of<'js>(value: &Value<'js>) -> String {
+fn path_of<'js>(value: &Value<'js>) -> Vec<u8> {
     value
         .as_object()
-        .and_then(|object| object.get::<&str, String>("path").ok())
+        .and_then(|object| object.get::<&str, Value<'js>>("path").ok())
+        .and_then(|path| path.as_string().and_then(wtf8))
         .unwrap_or_default()
 }
 
 struct ChildOps {
     text: String,
     /// A path of `previous`'s children and where it sits there.
-    before: Vec<(String, usize)>,
+    before: Vec<(Vec<u8>, usize)>,
 }
 
-fn children_by_path<'js>(children: &[Value<'js>]) -> Option<Vec<(String, usize)>> {
+fn children_by_path<'js>(children: &[Value<'js>]) -> Option<Vec<(Vec<u8>, usize)>> {
     let mut by_path = Vec::with_capacity(children.len());
 
     for (index, child) in children.iter().enumerate() {
         let path = path_of(child);
 
-        if by_path.iter().any(|(seen, _)| *seen == path) {
+        if by_path.iter().any(|(seen, _): &(Vec<u8>, usize)| seen.as_slice() == path.as_slice()) {
             return None;
         }
 
@@ -273,13 +275,13 @@ fn keyed_child_ops<'js>(
     let before = children_by_path(&before_children)?;
     let after = children_by_path(&after_children)?;
 
-    let in_after = |path: &str| after.iter().any(|(seen, _)| seen == path);
+    let in_after = |path: &[u8]| after.iter().any(|(seen, _)| seen.as_slice() == path);
 
     // Past this many operations one full node is cheaper than the edits.
     let limit = std::cmp::max(16, after_children.len() >> 1);
     let mut ops = 0usize;
     let mut text = String::new();
-    let mut order: Vec<String> = Vec::new();
+    let mut order: Vec<Vec<u8>> = Vec::new();
 
     let mut push = |ops: usize, piece: &str| {
         if ops > 0 {
@@ -295,7 +297,7 @@ fn keyed_child_ops<'js>(
         if in_after(&path) {
             order.push(path);
         } else {
-            push(ops, &format!("{{\"op\":\"remove\",\"path\":{},\"node\":{{}}}}", json_string(&path)));
+            push(ops, &format!("{{\"op\":\"remove\",\"path\":{},\"node\":{{}}}}", json_bytes(&path)));
             ops += 1;
         }
     }
@@ -307,7 +309,7 @@ fn keyed_child_ops<'js>(
     for (index, child) in after_children.iter().enumerate() {
         let path = path_of(child);
 
-        if order.get(index).map(String::as_str) == Some(path.as_str()) {
+        if order.get(index).map(Vec::as_slice) == Some(path.as_slice()) {
             continue;
         }
 
@@ -315,12 +317,12 @@ fn keyed_child_ops<'js>(
             return None;
         }
 
-        if !before.iter().any(|(seen, _)| *seen == path) {
+        if !before.iter().any(|(seen, _)| seen.as_slice() == path.as_slice()) {
             order.insert(index.min(order.len()), path.clone());
 
             let mut piece = format!(
                 "{{\"op\":\"insert\",\"path\":{},\"index\":{},\"node\":",
-                json_string(&path_of(next_value)),
+                json_bytes(&path_of(next_value)),
                 index
             );
 
@@ -347,7 +349,7 @@ fn keyed_child_ops<'js>(
             ops,
             &format!(
                 "{{\"op\":\"move\",\"path\":{},\"index\":{},\"node\":{{}}}}",
-                json_string(&path),
+                json_bytes(&path),
                 index
             ),
         );
@@ -390,9 +392,9 @@ fn node_json<'js>(value: &Value<'js>, depth: usize, out: &mut String) {
     }
 
     if let Some(text) = value.as_string() {
-        match text.to_string() {
-            Ok(text) => out.push_str(&json_string(&text)),
-            Err(_) => out.push_str("null"),
+        match wtf8(text) {
+            Some(bytes) => push_json_bytes(&bytes, out),
+            None => out.push_str("null"),
         }
 
         return;
@@ -422,7 +424,7 @@ fn node_json<'js>(value: &Value<'js>, depth: usize, out: &mut String) {
 
         let mut first = true;
 
-        for entry in object.props::<String, Value>() {
+        for entry in object.props::<rquickjs::String, Value>() {
             let Ok((key, item)) = entry else { continue };
 
             // JSON drops a value that has no representation.
@@ -435,7 +437,12 @@ fn node_json<'js>(value: &Value<'js>, depth: usize, out: &mut String) {
             }
 
             first = false;
-            out.push_str(&json_string(&key));
+
+            match wtf8(&key) {
+                Some(bytes) => push_json_bytes(&bytes, out),
+                None => out.push_str("\"\""),
+            }
+
             out.push(':');
             node_json(&item, depth + 1, out);
         }
@@ -446,30 +453,6 @@ fn node_json<'js>(value: &Value<'js>, depth: usize, out: &mut String) {
     }
 
     out.push_str("null");
-}
-
-fn json_string(text: &str) -> String {
-    let mut out = String::with_capacity(text.len() + 2);
-
-    out.push('"');
-
-    for c in text.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            '\u{08}' => out.push_str("\\b"),
-            '\u{0c}' => out.push_str("\\f"),
-            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
-            c => out.push(c),
-        }
-    }
-
-    out.push('"');
-
-    out
 }
 
 fn diff_node<'js>(
@@ -499,7 +482,7 @@ fn diff_node<'js>(
         }
 
         *first = false;
-        text.push_str(&format!("{{\"path\":{},\"node\":", json_string(&path_of(next_value))));
+        text.push_str(&format!("{{\"path\":{},\"node\":", json_bytes(&path_of(next_value))));
         node_json(next_value, depth, text);
         text.push('}');
 
@@ -512,15 +495,16 @@ fn diff_node<'js>(
         }
 
         *first = false;
-        text.push_str(&format!("{{\"path\":{},\"node\":{{", json_string(&path_of(next_value))));
+        text.push_str(&format!("{{\"path\":{},\"node\":{{", json_bytes(&path_of(next_value))));
 
         if let Some(object) = next_value.as_object() {
             let mut entry_first = true;
 
-            for entry in object.props::<String, Value>() {
+            for entry in object.props::<rquickjs::String, Value>() {
                 let Ok((key, item)) = entry else { continue };
+                let key = wtf8(&key).unwrap_or_default();
 
-                if key == "children" || item.is_undefined() {
+                if key.as_slice() == b"children" || item.is_undefined() {
                     continue;
                 }
 
@@ -529,7 +513,7 @@ fn diff_node<'js>(
                 }
 
                 entry_first = false;
-                text.push_str(&json_string(&key));
+                text.push_str(&json_bytes(&key));
                 text.push(':');
                 node_json(&item, depth + 1, text);
             }

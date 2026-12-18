@@ -421,6 +421,9 @@ impl SyncOps for Host {
             "sqlite.run" => self
                 .databases
                 .run(args.id(0)?, &args.string(1)?, args.take(2)),
+            "sqlite.runMany" => self
+                .databases
+                .run_many(args.id(0)?, &args.string(1)?, args.take(2)),
             "sqlite.query" => {
                 let id = args.id(0)?;
                 let sql = args.string(1)?;
@@ -662,11 +665,7 @@ impl<'a> Args<'a> {
 
     /// Text (taken as its UTF-8 bytes) or bytes.
     pub(crate) fn text_or_bytes(&mut self, index: usize) -> Result<Vec<u8>, OpError> {
-        match self.take(index) {
-            Value::String(text) => Ok(text.into_bytes()),
-            Value::Bytes(bytes) => Ok(bytes),
-            _ => Err(self.wrong(index, "a string or a Uint8Array")),
-        }
+        bytes_from(self.take(index)).ok_or_else(|| self.wrong(index, "a string or a Uint8Array"))
     }
 
     pub(crate) fn flag(&mut self, index: usize) -> Result<bool, OpError> {
@@ -715,16 +714,63 @@ impl<'a> Args<'a> {
     /// A file path: text, or the bytes of a name that is not UTF-8 (Node takes a Buffer for
     /// one), which go to the system as they are.
     pub(crate) fn path(&mut self, index: usize) -> Result<PathBuf, OpError> {
-        match self.take(index) {
-            Value::String(text) => Ok(PathBuf::from(text)),
-            #[cfg(unix)]
-            Value::Bytes(bytes) => {
-                use std::os::unix::ffi::OsStringExt;
+        path_from(self.take(index)).ok_or_else(|| self.wrong(index, "a path"))
+    }
 
-                Ok(PathBuf::from(std::ffi::OsString::from_vec(bytes)))
-            }
-            _ => Err(self.wrong(index, "a path")),
-        }
+    /// Many paths in one argument, each as `path` takes one.
+    pub(crate) fn paths(&mut self, index: usize) -> Result<Vec<PathBuf>, OpError> {
+        let Value::Array(items) = self.take(index) else {
+            return Err(self.wrong(index, "an array of paths"));
+        };
+
+        items
+            .into_iter()
+            .map(|item| path_from(item).ok_or_else(|| self.wrong(index, "an array of paths")))
+            .collect()
+    }
+
+    /// `[path, text or bytes]` pairs for a batched write.
+    pub(crate) fn writes(&mut self, index: usize) -> Result<Vec<(PathBuf, Vec<u8>)>, OpError> {
+        self.pair_list(index, "an array of [path, data] pairs", |pair| {
+            let [path, data] = pair;
+
+            Some((path_from(path)?, bytes_from(data)?))
+        })
+    }
+
+    /// `[from, to]` path pairs for a batched copy or rename.
+    pub(crate) fn path_pairs(&mut self, index: usize) -> Result<Vec<(PathBuf, PathBuf)>, OpError> {
+        self.pair_list(index, "an array of [from, to] path pairs", |pair| {
+            let [from, to] = pair;
+
+            Some((path_from(from)?, path_from(to)?))
+        })
+    }
+
+    fn pair_list<T>(
+        &mut self,
+        index: usize,
+        expected: &str,
+        read: impl Fn([Value; 2]) -> Option<T>,
+    ) -> Result<Vec<T>, OpError> {
+        let Value::Array(items) = self.take(index) else {
+            return Err(self.wrong(index, expected));
+        };
+
+        items
+            .into_iter()
+            .map(|item| {
+                let Value::Array(pair) = item else {
+                    return Err(self.wrong(index, expected));
+                };
+
+                let Ok(pair) = <[Value; 2]>::try_from(pair) else {
+                    return Err(self.wrong(index, expected));
+                };
+
+                read(pair).ok_or_else(|| self.wrong(index, expected))
+            })
+            .collect()
     }
 
     /// The id of a resource.
@@ -763,6 +809,29 @@ impl<'a> Args<'a> {
             "EINVAL",
             format!("{}: argument {} must be {expected}", self.op, index + 1),
         )
+    }
+}
+
+/// A path from a value: text, or the bytes of a name that is not UTF-8.
+fn path_from(value: Value) -> Option<PathBuf> {
+    match value {
+        Value::String(text) => Some(PathBuf::from(text)),
+        #[cfg(unix)]
+        Value::Bytes(bytes) => {
+            use std::os::unix::ffi::OsStringExt;
+
+            Some(PathBuf::from(std::ffi::OsString::from_vec(bytes)))
+        }
+        _ => None,
+    }
+}
+
+/// Text as its UTF-8 bytes, or bytes as they are.
+fn bytes_from(value: Value) -> Option<Vec<u8>> {
+    match value {
+        Value::String(text) => Some(text.into_bytes()),
+        Value::Bytes(bytes) => Some(bytes),
+        _ => None,
     }
 }
 

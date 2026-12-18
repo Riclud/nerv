@@ -149,6 +149,30 @@ console.log(await readDir("out/logs")) // [{ name, isFile, isDirectory, isSymlin
 `readText`, `readBytes`, `writeText`, `writeBytes`, `appendText`, `stat`, `lstat`,
 `readDir`, `mkdir`, `remove`, `rename`, `copyFile`, `exists`, `setTimes`, `realPath`.
 
+For many paths, the batched form is the fast one: one op crosses to Rust whatever the
+count, instead of one per path.
+
+```ts
+import { copyMany, readMany, removeMany, writeMany } from "nerv:fs"
+
+await writeMany([
+  ["out/a.txt", "hello"],
+  ["out/b.txt", new TextEncoder().encode("bytes too")],
+])
+
+const [a, b] = await readMany(["out/a.txt", "out/b.txt"]) // bytes, in the order asked
+
+await copyMany([
+  ["out/a.txt", "out/a2.txt"],
+  ["out/b.txt", "out/b2.txt"],
+])
+await removeMany(["out/a.txt", "out/b.txt"], { recursive: false })
+```
+
+`readMany(paths)` answers each file's bytes; `writeMany([[path, textOrBytes], ...])`,
+`removeMany(paths, { recursive })` and `copyMany([[from, to], ...])` do the rest. A
+failure stops the batch at that path, as a series of calls would.
+
 A file can also be opened and read or written a piece at a time:
 
 ```ts
@@ -356,17 +380,22 @@ const db = new Database("app.db") // or ":memory:"; { readonly, create }
 db.run("CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY, text TEXT)")
 
 const add = db.query("INSERT INTO notes (text) VALUES ($text)")
-const addAll = db.transaction((texts) => texts.forEach((text) => add.run({ $text: text })))
 
-addAll(["one", "two"])
+// Many rows in one op: the statement is prepared once and run for all of them,
+// in one transaction unless one is already open.
+add.runMany([{ $text: "one" }, { $text: "two" }])
+
 console.log(db.query("SELECT * FROM notes WHERE id > ?").all(0)) // [{ id: 1, text: 'one' }, ...]
 ```
 
 `query` keeps one statement per SQL; `prepare` makes a new one. Statements have `all`,
-`get` (or `null`), `values`, `run` (`{ changes, lastInsertRowid }`) and `iterate`; blobs
+`get` (or `null`), `values`, `run` (`{ changes, lastInsertRowid }`), `runMany(rows)` and
+`iterate`; `db.runMany(sql, rows)` prepares and runs in one call. Blobs
 are `Uint8Array`s, booleans are stored as 0 and 1. A transaction commits when its
-function returns and rolls back when it throws, with savepoints when nested. Errors are
-`SQLiteError`s with SQLite's code (`SQLITE_CONSTRAINT`, ...).
+function returns and rolls back when it throws, with savepoints when nested; `runMany`
+makes its own transaction when the caller has none, and rolls the whole batch back on
+the first failing row. Errors are `SQLiteError`s with SQLite's code
+(`SQLITE_CONSTRAINT`, ...).
 
 Queries answer at once on the JS thread, as in Bun: a trip to another thread costs more
 than a query. Against `bun:sqlite`: 100k inserts in 201 ms (Bun 65), 100k gets in 318 ms

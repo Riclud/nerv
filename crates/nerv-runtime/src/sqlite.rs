@@ -189,6 +189,49 @@ impl Database {
         })
     }
 
+    /// Executes one statement once per row of parameters, all in one transaction unless
+    /// the caller already opened one, and gives the totals for the whole batch.
+    pub fn run_many(&self, sql: &str, rows: &[Params]) -> SqlResult<RunResult> {
+        let own_transaction = self.conn.is_autocommit();
+
+        if own_transaction {
+            self.conn.execute_batch("BEGIN").map_err(convert)?;
+        }
+
+        let mut changes = 0u64;
+
+        let outcome = rows.iter().try_for_each(|params| {
+            let mut stmt = self.conn.prepare_cached(sql).map_err(convert)?;
+
+            bind(&mut stmt, params)?;
+
+            {
+                let mut result = stmt.raw_query();
+
+                while result.next().map_err(convert)?.is_some() {}
+            }
+
+            changes += self.conn.changes();
+
+            Ok(())
+        });
+
+        match (&outcome, own_transaction) {
+            (Ok(()), true) => self.conn.execute_batch("COMMIT").map_err(convert)?,
+            (Err(_), true) => {
+                let _ = self.conn.execute_batch("ROLLBACK");
+            }
+            _ => {}
+        }
+
+        outcome?;
+
+        Ok(RunResult {
+            changes,
+            last_insert_rowid: self.conn.last_insert_rowid(),
+        })
+    }
+
     /// Executes one statement and collects up to `limit` rows (all when `None`).
     pub fn query(&self, sql: &str, params: &Params, limit: Option<usize>) -> SqlResult<Rows> {
         let mut stmt = self.conn.prepare_cached(sql).map_err(convert)?;
@@ -287,6 +330,36 @@ impl Databases {
     ) -> Result<JsValue, nerv_engine::OpError> {
         let params = params_of(params)?;
         let result = self.with(id, |database| database.run(sql, &params))?;
+
+        Ok(JsValue::Object(vec![
+            ("changes".into(), JsValue::Number(result.changes as f64)),
+            (
+                "lastInsertRowid".into(),
+                JsValue::Number(result.last_insert_rowid as f64),
+            ),
+        ]))
+    }
+
+    /// Runs `sql` once per row of parameters, in one transaction, and gives the totals.
+    pub fn run_many(
+        &self,
+        id: u64,
+        sql: &str,
+        rows: JsValue,
+    ) -> Result<JsValue, nerv_engine::OpError> {
+        let JsValue::Array(items) = rows else {
+            return Err(nerv_engine::OpError::new(
+                "ERR_SQLITE_PARAMS",
+                "rows are an array of parameter arrays or objects",
+            ));
+        };
+
+        let rows = items
+            .into_iter()
+            .map(params_of)
+            .collect::<Result<Vec<_>, _>>()?;
+
+        let result = self.with(id, |database| database.run_many(sql, &rows))?;
 
         Ok(JsValue::Object(vec![
             ("changes".into(), JsValue::Number(result.changes as f64)),
@@ -438,6 +511,46 @@ mod tests {
             .unwrap();
 
         assert_eq!(rows.rows.len(), 1);
+    }
+
+    #[test]
+    fn run_many_inserts_every_row_in_one_transaction() {
+        let db = memory();
+
+        db.exec("CREATE TABLE t (name TEXT)").unwrap();
+
+        let rows = vec![
+            Params::Positional(vec![Value::Text("a".into())]),
+            Params::Positional(vec![Value::Text("b".into())]),
+        ];
+        let result = db.run_many("INSERT INTO t (name) VALUES (?)", &rows).unwrap();
+
+        assert_eq!(result.changes, 2);
+
+        let count = db.query("SELECT count(*) FROM t", &Params::None, None).unwrap();
+
+        assert_eq!(count.rows[0][0], Value::Integer(2));
+    }
+
+    #[test]
+    fn run_many_rolls_back_the_whole_batch_on_a_failing_row() {
+        let db = memory();
+
+        db.exec("CREATE TABLE t (id INTEGER PRIMARY KEY)").unwrap();
+
+        let rows = vec![
+            Params::Positional(vec![Value::Integer(1)]),
+            Params::Positional(vec![Value::Integer(1)]),
+        ];
+
+        assert_eq!(
+            db.run_many("INSERT INTO t VALUES (?)", &rows).unwrap_err().code,
+            "SQLITE_CONSTRAINT"
+        );
+
+        let count = db.query("SELECT count(*) FROM t", &Params::None, None).unwrap();
+
+        assert_eq!(count.rows[0][0], Value::Integer(0));
     }
 
     #[test]

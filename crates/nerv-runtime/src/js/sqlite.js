@@ -93,6 +93,11 @@ export class Statement {
     return run(this.#database, this.#sql, paramsOf(params))
   }
 
+  /** Runs this statement once per row of parameters, all in one transaction. */
+  runMany(rows) {
+    return call("sqlite.runMany", this.#database, this.#sql, rows)
+  }
+
   *iterate(...params) {
     yield* this.all(...params)
   }
@@ -156,6 +161,11 @@ export class Database {
     }
 
     return run(this.#id, String(sql), paramsOf(params))
+  }
+
+  /** Prepares `sql` once and runs it for every row of parameters, all in one transaction. */
+  runMany(sql, rows) {
+    return this.query(sql).runMany(rows)
   }
 
   exec(sql, ...params) {

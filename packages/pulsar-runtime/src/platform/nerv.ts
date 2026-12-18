@@ -121,20 +121,30 @@ export const appPaths = (): Promise<AppPaths> => {
 }
 
 const copy = async (from: string, to: string, recursive: boolean): Promise<boolean> => {
-  const info = await fs.stat(from)
+  const pairs: [string, string][] = []
 
-  if (info.isDirectory) {
-    if (!recursive) return false
+  const collect = async (src: string, dst: string): Promise<boolean> => {
+    const info = await fs.stat(src)
 
-    await fs.mkdir(to, { recursive: true })
+    if (info.isDirectory) {
+      if (!recursive) return false
 
-    for (const entry of await fs.readDir(from)) await copy(join(from, entry.name), join(to, entry.name), recursive)
+      for (const entry of await fs.readDir(src)) {
+        if (!(await collect(join(src, entry.name), join(dst, entry.name)))) return false
+      }
+
+      return true
+    }
+
+    await fs.mkdir(dirname(dst), { recursive: true })
+    pairs.push([src, dst])
 
     return true
   }
 
-  await fs.mkdir(dirname(to), { recursive: true })
-  await fs.copyFile(from, to)
+  if (!(await collect(from, to))) return false
+
+  await fs.copyMany(pairs)
 
   return true
 }

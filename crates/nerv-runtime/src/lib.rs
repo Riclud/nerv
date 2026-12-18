@@ -27,7 +27,7 @@ use std::fmt;
 use nerv_engine::{Engine, ScriptError, Stop};
 
 pub use event_loop::EventLoop;
-pub use modules::{bytecode_file_name, FileModules};
+pub use modules::{bytecode_file_name, stable_name, FileModules};
 pub use ops::{Host, TestProgress};
 pub use worker::{Envelope, Launcher, Link};
 

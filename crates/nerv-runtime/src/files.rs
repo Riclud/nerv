@@ -4,7 +4,7 @@
 
 use std::fs::{FileTimes, Metadata};
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use nerv_engine::{OpError, Value};
@@ -19,6 +19,10 @@ pub fn call(name: &str, args: &mut Args) -> Option<Result<FileCall, OpError>> {
     let call: Result<FileCall, OpError> = match name {
         "fs.readText" => args.path(0).map(|path| boxed(move || read_text(&path))),
         "fs.readBytes" => args.path(0).map(|path| boxed(move || read_bytes(&path))),
+        "fs.readMany" => args.paths(0).map(|paths| boxed(move || read_many(&paths))),
+        "fs.writeMany" => args
+            .writes(0)
+            .map(|writes| boxed(move || write_many(&writes))),
         "fs.readAt" => args
             .path(0)
             .and_then(|path| {
@@ -52,6 +56,10 @@ pub fn call(name: &str, args: &mut Args) -> Option<Result<FileCall, OpError>> {
             .path(0)
             .and_then(|path| Ok((path, args.flag(1)?)))
             .map(|(path, recursive)| boxed(move || remove(&path, recursive))),
+        "fs.removeMany" => args
+            .paths(0)
+            .and_then(|paths| Ok((paths, args.flag(1)?)))
+            .map(|(paths, recursive)| boxed(move || remove_many(&paths, recursive))),
         "fs.rename" => args
             .path(0)
             .and_then(|from| Ok((from, args.path(1)?)))
@@ -60,6 +68,9 @@ pub fn call(name: &str, args: &mut Args) -> Option<Result<FileCall, OpError>> {
             .path(0)
             .and_then(|from| Ok((from, args.path(1)?)))
             .map(|(from, to)| boxed(move || copy_file(&from, &to))),
+        "fs.copyMany" => args
+            .path_pairs(0)
+            .map(|pairs| boxed(move || copy_many(&pairs))),
         "fs.symlink" => args
             .path(0)
             .and_then(|target| Ok((target, args.path(1)?)))
@@ -96,6 +107,15 @@ fn read_bytes(path: &Path) -> Result<Value, OpError> {
     let bytes = std::fs::read(path).map_err(|error| io_error(error, "read", path.display()))?;
 
     Ok(Value::Bytes(bytes))
+}
+
+/// Many files read in one op; the answers come in the order of the paths.
+fn read_many(paths: &[PathBuf]) -> Result<Value, OpError> {
+    paths
+        .iter()
+        .map(|path| read_bytes(path))
+        .collect::<Result<Vec<_>, _>>()
+        .map(Value::Array)
 }
 
 /// Up to `size` bytes from `at`, fewer at the end of the file. The file is opened for this
@@ -139,6 +159,15 @@ fn write(path: &Path, bytes: &[u8], append: bool) -> Result<Value, OpError> {
         .and_then(|mut file| file.write_all(bytes));
 
     appended.map_err(|error| io_error(error, "append to", path.display()))?;
+
+    Ok(Value::Undefined)
+}
+
+/// Many files written in one op, in the order given.
+fn write_many(writes: &[(PathBuf, Vec<u8>)]) -> Result<Value, OpError> {
+    for (path, bytes) in writes {
+        write(path, bytes, false)?;
+    }
 
     Ok(Value::Undefined)
 }
@@ -250,6 +279,15 @@ fn remove(path: &Path, recursive: bool) -> Result<Value, OpError> {
     Ok(Value::Undefined)
 }
 
+/// Many paths removed in one op, in the order given.
+fn remove_many(paths: &[PathBuf], recursive: bool) -> Result<Value, OpError> {
+    for path in paths {
+        remove(path, recursive)?;
+    }
+
+    Ok(Value::Undefined)
+}
+
 fn rename(from: &Path, to: &Path) -> Result<Value, OpError> {
     std::fs::rename(from, to).map_err(|error| {
         io_error(
@@ -270,6 +308,15 @@ fn copy_file(from: &Path, to: &Path) -> Result<Value, OpError> {
             format!("{} to {}", from.display(), to.display()),
         )
     })?;
+
+    Ok(Value::Undefined)
+}
+
+/// Many copies in one op, in the order given.
+fn copy_many(pairs: &[(PathBuf, PathBuf)]) -> Result<Value, OpError> {
+    for (from, to) in pairs {
+        copy_file(from, to)?;
+    }
 
     Ok(Value::Undefined)
 }

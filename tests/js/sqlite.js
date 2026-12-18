@@ -102,3 +102,12 @@ readonly.close()
 show(failure(() => readonly.query("SELECT 1")))
 show(failure(() => new Database("missing/dir/x.db")))
 show(failure(() => new Database("absent.db", { create: false })))
+
+// Many rows in one op: prepared once, run in one transaction.
+const bulk = db.query("INSERT INTO files (name) VALUES (?)")
+const many = bulk.runMany([["m1"], ["m2"], ["m3"]])
+
+show([many.changes, db.query("SELECT count(*) AS n FROM files WHERE name LIKE 'm%'").get().n])
+show(failure(() => bulk.runMany([["m4"], ["a.txt"]])))
+show(db.query("SELECT count(*) AS n FROM files WHERE name = 'm4'").get().n)
+show(db.runMany("INSERT INTO files (name) VALUES (?)", [["n1"], ["n2"]]).changes)

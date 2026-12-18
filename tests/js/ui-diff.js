@@ -151,3 +151,25 @@ test("the cached path diffs against the tree the engine kept", () => {
 
   expect(apply(after, ui.diff(after, later))).toEqual(later)
 })
+
+test("a lone surrogate in a prop value and a key stays in the patch text", () => {
+  if (!ui) return
+  const before = [node("/a", { text: "x" })]
+  const after = [node("/a", { text: "\ud800", ["\ud800"]: 1 })]
+
+  const { raw } = ui.diffRaw(before, after)
+
+  expect(raw).toContain('"text":"\\ud800"')
+  expect(raw).toContain('"\\ud800":1')
+})
+
+test("child paths that differ only by a lone surrogate stay apart", () => {
+  if (!ui) return
+  const before = [node("/a", {}, [node("/a/\ud800", { t: 1 }), node("/a/\udc00", { t: 2 })], "row")]
+  const after = [node("/a", {}, [node("/a/\udc00", { t: 2 }), node("/a/\ud800", { t: 1 })], "row")]
+
+  const { raw } = ui.diffRaw(before, after)
+
+  expect(raw).toContain('"op":"move"')
+  expect(raw).toContain("/a/\\udc00")
+})

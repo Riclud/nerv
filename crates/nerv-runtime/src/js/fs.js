@@ -10,6 +10,9 @@ export const readText = (path) => op("fs.readText", pathOf(path))
 
 export const readBytes = (path) => op("fs.readBytes", pathOf(path))
 
+/** Many files read in one op, as bytes, in the order of the paths. */
+export const readMany = (paths) => op("fs.readMany", paths.map(pathOf))
+
 /** Up to `size` bytes of a file from byte `position`; fewer at its end. */
 export const readAt = (path, position, size) => op("fs.readAt", pathOf(path), position, size)
 
@@ -44,6 +47,9 @@ export const writeText = (path, text) => op("fs.writeText", pathOf(path), text)
 
 export const writeBytes = (path, bytes) => op("fs.writeBytes", pathOf(path), bytes)
 
+/** Many files written in one op: each `[path, text or bytes]`, in the order given. */
+export const writeMany = (entries) => op("fs.writeMany", entries.map(([path, data]) => [pathOf(path), data]))
+
 export const appendText = (path, text) => op("fs.appendText", pathOf(path), text)
 
 export const stat = (path) => op("fs.stat", pathOf(path))
@@ -60,9 +66,17 @@ export const remove = (path, { recursive = false } = {}) => {
   return op("fs.remove", pathOf(path), Boolean(recursive))
 }
 
+/** Many paths removed in one op, in the order given. */
+export const removeMany = (paths, { recursive = false } = {}) => {
+  return op("fs.removeMany", paths.map(pathOf), Boolean(recursive))
+}
+
 export const rename = (from, to) => op("fs.rename", pathOf(from), pathOf(to))
 
 export const copyFile = (from, to) => op("fs.copyFile", pathOf(from), pathOf(to))
+
+/** Many copies in one op: each `[from, to]`, in the order given. */
+export const copyMany = (pairs) => op("fs.copyMany", pairs.map(([from, to]) => [pathOf(from), pathOf(to)]))
 
 export const symlink = (target, path) => op("fs.symlink", pathOf(target), pathOf(path))
 

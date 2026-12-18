@@ -10,6 +10,7 @@ use rquickjs::{function::This, Ctx, Value};
 use serde_json::{json, Value as Json};
 use std::collections::HashMap;
 
+use crate::json::{push_json_bytes, wtf8};
 use crate::jsnum::format_number;
 
 /// Bounded by the parse of the walk's own text: serde_json stops at 128
@@ -35,19 +36,21 @@ const F_ITEM_KEYS: &[u8] = b"itemKeys";
 /// list or virtual rows, then the parent's slots, then the index. `%` and `/`
 /// in a key stay one segment, as the SDK's `segmentOf` does.
 fn child_segment(
-    parent_type: &str,
-    item_keys: Option<&[String]>,
-    slots: Option<&[String]>,
-    child_key: Option<&str>,
+    parent_type: &[u8],
+    item_keys: Option<&[Vec<u8>]>,
+    slots: Option<&[Vec<u8>]>,
+    child_key: Option<&[u8]>,
     index: usize,
-) -> String {
+) -> Vec<u8> {
     if let Some(key) = child_key {
         return segment(key);
     }
 
-    if parent_type == "list" || parent_type == "virtualRows" {
+    if parent_type == b"list" || parent_type == b"virtualRows" {
         if let Some(keys) = item_keys {
-            return segment(&keys.get(index).cloned().unwrap_or_else(|| index.to_string()));
+            let fallback = index.to_string();
+
+            return segment(keys.get(index).map(Vec::as_slice).unwrap_or(fallback.as_bytes()));
         }
     }
 
@@ -57,12 +60,22 @@ fn child_segment(
         }
     }
 
-    index.to_string()
+    index.to_string().into_bytes()
 }
 
 /// `%` and `/` in a key stay one segment, as the SDK's `segmentOf` does.
-fn segment(text: &str) -> String {
-    text.replace('%', "%25").replace('/', "%2F")
+fn segment(text: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(text.len());
+
+    for &byte in text {
+        match byte {
+            b'%' => out.extend_from_slice(b"%25"),
+            b'/' => out.extend_from_slice(b"%2F"),
+            byte => out.push(byte),
+        }
+    }
+
+    out
 }
 
 /// A value that JSON would drop: a function, a symbol, `undefined`.
@@ -233,72 +246,6 @@ impl Drop for Fields {
     }
 }
 
-fn push_escaped_chars(text: &str, out: &mut String) {
-    for c in text.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            '\u{08}' => out.push_str("\\b"),
-            '\u{0c}' => out.push_str("\\f"),
-            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
-            c => out.push(c),
-        }
-    }
-}
-
-/// A JSON string from the engine's bytes: quotes, backslashes and control
-/// characters are escaped, a lone surrogate (which the engine keeps as
-/// WTF-8) becomes its `\u` escape as `JSON.stringify` writes it, and only
-/// truly invalid bytes are replaced.
-fn push_json_bytes(bytes: &[u8], out: &mut String) {
-    out.push('"');
-
-    let mut index = 0;
-
-    while index < bytes.len() {
-        let rest = &bytes[index..];
-
-        match std::str::from_utf8(rest) {
-            Ok(text) => {
-                push_escaped_chars(text, out);
-
-                break;
-            }
-            Err(error) => {
-                let valid = error.valid_up_to();
-
-                push_escaped_chars(std::str::from_utf8(&rest[..valid]).unwrap_or(""), out);
-
-                index += valid;
-
-                let rest = &bytes[index..];
-
-                if rest.len() >= 3 && rest[0] == 0xED && (0xA0..=0xBF).contains(&rest[1]) && (0x80..=0xBF).contains(&rest[2]) {
-                    let code = 0xD000 | ((u32::from(rest[1]) & 0x3F) << 6) | (u32::from(rest[2]) & 0x3F);
-
-                    out.push_str(&format!("\\u{code:04x}"));
-                    index += 3;
-
-                    continue;
-                }
-
-                out.push('\u{FFFD}');
-                index += error.error_len().unwrap_or(rest.len()).max(1);
-            }
-        }
-    }
-
-    out.push('"');
-}
-
-/// The escaped text of a Rust string.
-fn push_escaped(text: &str, out: &mut String) {
-    push_json_bytes(text.as_bytes(), out);
-}
-
 /// A number the way `JSON.stringify` prints it: the non-finite ones are null.
 fn push_number(number: f64, out: &mut String) {
     if number.is_nan() || number.is_infinite() {
@@ -450,14 +397,17 @@ fn value_raw<'js>(ctx: &Ctx<'js>, value: &Value<'js>, depth: usize, out: &mut St
     out.push('}');
 }
 
+/// What a parent hands its children: its type and the keys it carries.
+type Parent<'a> = (&'a [u8], Option<&'a [Vec<u8>]>, Option<&'a [Vec<u8>]>);
+
 /// The node's serialized text, written straight from the engine's values.
 #[allow(clippy::needless_pass_by_value, clippy::too_many_arguments)]
 fn write_node<'js>(
     ctx: &Ctx<'js>,
     node: &Value<'js>,
     fields: &Fields,
-    parent_path: &str,
-    parent: Option<(&str, Option<&[String]>, Option<&[String]>)>,
+    parent_path: &[u8],
+    parent: Option<Parent<'_>>,
     index: usize,
     depth: usize,
     text: &mut String,
@@ -467,11 +417,11 @@ fn write_node<'js>(
     }
 
     let mut id = 0f64;
-    let mut type_text = String::new();
-    let mut slots: Option<Vec<String>> = None;
+    let mut type_text: Vec<u8> = Vec::new();
+    let mut slots: Option<Vec<Vec<u8>>> = None;
     let mut events: Option<Value> = None;
-    let mut key: Option<String> = None;
-    let mut item_keys: Option<Vec<String>> = None;
+    let mut key: Option<Vec<u8>> = None;
+    let mut item_keys: Option<Vec<Vec<u8>>> = None;
 
     // The node-level fields are fixed; direct reads skip the per-node
     // property table and its atoms, which the arbitrary props still need.
@@ -501,7 +451,7 @@ fn write_node<'js>(
     }
 
     if let Some(value) = field(fields.type_) {
-        type_text = value.as_string().and_then(|text| text.to_string().ok()).unwrap_or_default();
+        type_text = value.as_string().and_then(wtf8).unwrap_or_default();
     }
 
     if let Some(value) = field(fields.slots) {
@@ -513,7 +463,7 @@ fn write_node<'js>(
                 .map(|items| {
                     items
                         .iter()
-                        .filter_map(|slot| slot.as_string().and_then(|text| text.to_string().ok()))
+                        .filter_map(|slot| slot.as_string().and_then(wtf8))
                         .collect()
                 })
         });
@@ -528,7 +478,7 @@ fn write_node<'js>(
     text.push_str("{\"id\":");
     push_number(id, text);
     text.push_str(",\"type\":");
-    push_escaped(&type_text, text);
+    push_json_bytes(&type_text, text);
     text.push_str(",\"props\":{");
 
     let mut props_first = true;
@@ -542,9 +492,9 @@ fn write_node<'js>(
             let Some(item) = props.value(prop) else { continue };
 
             if bytes == F_KEY {
-                key = match item.as_string().and_then(|text| text.to_string().ok()) {
+                key = match item.as_string().and_then(wtf8) {
                     Some(text) => Some(text),
-                    None => item.as_number().map(format_number),
+                    None => item.as_number().map(format_number).map(String::into_bytes),
                 };
             }
 
@@ -559,12 +509,13 @@ fn write_node<'js>(
                                 .iter()
                                 .enumerate()
                                 .map(|(index, entry)| {
-                                    entry
-                                        .as_string()
-                                        .and_then(|text| text.to_string().ok())
-                                        .unwrap_or_else(|| {
-                                            entry.as_number().map(format_number).unwrap_or_else(|| index.to_string())
-                                        })
+                                    entry.as_string().and_then(wtf8).unwrap_or_else(|| {
+                                        entry
+                                            .as_number()
+                                            .map(format_number)
+                                            .unwrap_or_else(|| index.to_string())
+                                            .into_bytes()
+                                    })
                                 })
                                 .collect()
                         })
@@ -591,16 +542,19 @@ fn write_node<'js>(
     // A root takes its own key or the index; a node under a parent may also
     // take the parent's item keys or slots.
     let segment = match parent {
-        None => key.as_deref().map(segment).unwrap_or_else(|| index.to_string()),
+        None => key.as_deref().map(segment).unwrap_or_else(|| index.to_string().into_bytes()),
         Some((parent_type, item_keys, slots)) => {
-            child_segment(parent_type, item_keys.as_deref(), slots.as_deref(), key.as_deref(), index)
+            child_segment(parent_type, item_keys, slots, key.as_deref(), index)
         }
     };
 
-    let path = format!("{parent_path}/{segment}");
+    let mut path = parent_path.to_vec();
+
+    path.push(b'/');
+    path.extend_from_slice(&segment);
 
     text.push_str("},\"path\":");
-    push_escaped(&path, text);
+    push_json_bytes(&path, text);
 
     if let Some(children_value) = &children {
         let Some(array) = children_value.as_array() else { return None };
@@ -618,7 +572,7 @@ fn write_node<'js>(
                 text.push(',');
             }
 
-            let info = (type_text.as_str(), item_keys.as_deref(), slots.as_deref());
+            let info = (type_text.as_slice(), item_keys.as_deref(), slots.as_deref());
 
             write_node(ctx, &child, fields, &path, Some(info), index, depth + 1, text)?;
         }
@@ -898,7 +852,7 @@ pub fn render<'js>(ctx: &Ctx<'js>, label: &str, nodes: &Value<'js>) -> Option<(S
             text.push(',');
         }
 
-        write_node(ctx, root, &fields, "", None, index, 0, &mut text)?;
+        write_node(ctx, root, &fields, b"", None, index, 0, &mut text)?;
     }
 
     text.push(']');

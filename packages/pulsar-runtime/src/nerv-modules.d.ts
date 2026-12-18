@@ -48,15 +48,19 @@ declare module "nerv:fs" {
 
   export const readText: (path: string) => Promise<string>
   export const readBytes: (path: string) => Promise<Uint8Array>
+  export const readMany: (paths: string[]) => Promise<Uint8Array[]>
   export const writeText: (path: string, text: string) => Promise<void>
   export const writeBytes: (path: string, bytes: Uint8Array) => Promise<void>
+  export const writeMany: (entries: Array<[string, string | Uint8Array]>) => Promise<void>
   export const appendText: (path: string, text: string) => Promise<void>
   export const stat: (path: string) => Promise<Stat>
   export const readDir: (path: string) => Promise<DirEntry[]>
   export const mkdir: (path: string, options?: { recursive?: boolean }) => Promise<void>
   export const remove: (path: string, options?: { recursive?: boolean }) => Promise<void>
+  export const removeMany: (paths: string[], options?: { recursive?: boolean }) => Promise<void>
   export const rename: (from: string, to: string) => Promise<void>
   export const copyFile: (from: string, to: string) => Promise<void>
+  export const copyMany: (pairs: Array<[string, string]>) => Promise<void>
   export const exists: (path: string) => Promise<boolean>
   export const open: (path: string, options?: OpenOptions) => Promise<FileHandle>
   export const watch: (

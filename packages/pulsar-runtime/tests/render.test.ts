@@ -159,3 +159,24 @@ describe("the render path", () => {
     expect(JSON.parse(answer!.text)).toEqual(JSON.parse(JSON.stringify(serialize(nodes as UiNode[]))))
   })
 })
+
+test("a lone surrogate in a key stays in its path", () => {
+  if (!nervUi?.render) return
+
+  const nodes = [
+    Column(
+      { key: "row" },
+      Text({ key: "k\ud800", text: "x" }),
+      Text({ key: "k\udc00", text: "y" }),
+    ),
+  ]
+
+  const answer = nervUi.render("surrogate-keys", nodes)
+
+  expect(answer?.kind).toBe("full")
+
+  const tree = JSON.parse(answer!.text) as { children?: { path: string }[] }[]
+  const paths = tree[0]?.children?.map((child) => child.path)
+
+  expect(paths).toEqual(["/row/k\ud800", "/row/k\udc00"])
+})
