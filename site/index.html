@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>nerv: a small JS/TS runtime in Rust</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #0e1116;
+        --panel: #161b22;
+        --text: #d7dde5;
+        --muted: #8b96a5;
+        --accent: #62d0a8;
+        --line: #232a34;
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--text);
+        font: 16px/1.6 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+      }
+
+      main {
+        max-width: 760px;
+        margin: 0 auto;
+        padding: 56px 24px 96px;
+      }
+
+      header {
+        display: flex;
+        align-items: baseline;
+        gap: 12px;
+        margin-bottom: 8px;
+      }
+
+      h1 {
+        margin: 0;
+        font-size: 40px;
+        letter-spacing: -0.02em;
+      }
+
+      .tag {
+        color: var(--muted);
+        font-size: 14px;
+      }
+
+      h2 {
+        font-size: 20px;
+        margin: 40px 0 12px;
+      }
+
+      p {
+        margin: 12px 0;
+      }
+
+      a {
+        color: var(--accent);
+        text-decoration: none;
+      }
+
+      a:hover {
+        text-decoration: underline;
+      }
+
+      code {
+        background: var(--panel);
+        border: 1px solid var(--line);
+        border-radius: 6px;
+        padding: 1px 6px;
+        font: 14px/1.4 ui-monospace, "SF Mono", "Cascadia Code", Menlo, monospace;
+      }
+
+      pre {
+        background: var(--panel);
+        border: 1px solid var(--line);
+        border-radius: 10px;
+        padding: 16px 18px;
+        overflow-x: auto;
+      }
+
+      pre code {
+        background: none;
+        border: 0;
+        padding: 0;
+        font-size: 14px;
+      }
+
+      ul {
+        padding-left: 20px;
+      }
+
+      li {
+        margin: 6px 0;
+      }
+
+      footer {
+        margin-top: 56px;
+        padding-top: 20px;
+        border-top: 1px solid var(--line);
+        color: var(--muted);
+        font-size: 14px;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header>
+        <h1>nerv</h1>
+        <span class="tag">JS/TS runtime in Rust · early stage</span>
+      </header>
+
+      <p>
+        nerv is a small JavaScript and TypeScript runtime written in Rust. QuickJS-ng runs the JS, oxc strips
+        TypeScript, and the surrounding work (files, HTTP, SQLite, the event loop) is Rust.
+      </p>
+
+      <p>It is the runtime under <a href="https://github.com/riclud/pulsar">Pulsar</a>, a native GUI framework.</p>
+
+      <h2>Why another runtime</h2>
+      <ul>
+        <li><strong>Fast startup:</strong> a hello world boots in about 2.6 ms here, against 11 ms for Bun and 43 ms for Node.</li>
+        <li><strong>Small and embeddable:</strong> one binary, no browser engine, meant to sit inside an app.</li>
+        <li><strong>Rust where it counts:</strong> CPU-bound work (file I/O, SQLite, HTTP, diffing) runs in Rust, not in interpreted JS.</li>
+        <li><strong>Portable bytecode:</strong> modules can be compiled ahead of time and shipped next to the app.</li>
+      </ul>
+
+      <h2>Quick start</h2>
+      <pre><code>nerv run hello.ts          # run a script
+nerv app.ts args...        # the same, as node/bun take it
+nerv test                  # run the test files
+nerv run file.ts --compile-only --out bytecode/   # precompile</code></pre>
+
+      <p>The built-in modules keep Node's names where they fit: <code>fs</code>, <code>path</code>, <code>os</code>, <code>child_process</code>, and nerv's own <code>nerv:fs</code>, <code>nerv:http</code>, <code>nerv:sqlite</code>, <code>nerv:process</code>, <code>nerv:test</code>.</p>
+
+      <h2>Status</h2>
+      <p>
+        Early stage, moving fast. The engine, the runtime and the Pulsar host are developed together; interfaces
+        may change between releases. The design notes live in
+        <a href="https://github.com/Riclud/nerv/blob/main/docs/plan.md">docs/plan.md</a>, the optimization queue in
+        <a href="https://github.com/Riclud/nerv/blob/main/docs/optimization-plans.md">docs/optimization-plans.md</a>.
+      </p>
+
+      <footer>
+        Source: <a href="https://github.com/Riclud/nerv">github.com/Riclud/nerv</a> · MIT · Built with QuickJS-ng, oxc and
+        Rust
+      </footer>
+    </main>
+  </body>
+</html>
