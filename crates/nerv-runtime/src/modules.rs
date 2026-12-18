@@ -143,7 +143,8 @@ pub fn stable_name(name: &str) -> String {
 }
 
 /// Bumped when the way bytecode is serialized changes shape, so old files are ignored.
-const BYTECODE_FORMAT: u32 = 1;
+/// 2: import attributes are part of a serialized module (quickjs BC_VERSION 30).
+const BYTECODE_FORMAT: u32 = 2;
 
 /// The name a compiled file's bytecode is kept under: nerv's version, the format and the
 /// hash of what was compiled. Public so an app can write PULSAR_BYTECODE_DIR ahead of time.

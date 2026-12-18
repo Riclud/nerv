@@ -39552,7 +39552,7 @@ typedef enum BCTagEnum {
     BC_TAG_SYMBOL,
 } BCTagEnum;
 
-#define BC_VERSION 29
+#define BC_VERSION 30
 
 typedef struct BCWriterState {
     JSContext *ctx;
@@ -39938,6 +39938,10 @@ static int JS_WriteModule(BCWriterState *s, JSValueConst obj)
     for(i = 0; i < m->req_module_entries_count; i++) {
         JSReqModuleEntry *rme = &m->req_module_entries[i];
         bc_put_atom(s, rme->module_name);
+        /* the import attributes the module was requested with: a text
+           import would come back as plain JS without them */
+        if (JS_WriteObjectRec(s, rme->attributes))
+            return -1;
     }
 
     bc_put_leb128(s, m->export_entries_count);
@@ -41027,6 +41031,9 @@ static JSValue JS_ReadModule(BCReaderState *s)
             JSModuleDef **pm = &rme->module;
             rme->attributes = JS_UNDEFINED;
             if (bc_get_atom(s, &rme->module_name))
+                goto fail;
+            rme->attributes = JS_ReadObjectRec(s);
+            if (JS_IsException(rme->attributes))
                 goto fail;
             // Resolves a module either from the cache or by requesting
             // it from the module loader. From cache is not ideal because
