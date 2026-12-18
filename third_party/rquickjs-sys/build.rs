@@ -92,6 +92,9 @@ fn get_wasi_sdk_path() -> PathBuf {
 }
 
 fn main() {
+    // The quickjs sources are patched in this checkout: a changed C file must rebuild.
+    println!("cargo:rerun-if-changed=quickjs");
+
     #[cfg(feature = "logging")]
     pretty_env_logger::init();
 
