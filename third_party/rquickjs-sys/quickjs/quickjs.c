@@ -36330,6 +36330,314 @@ static int tdz_set_uninit_is_dead(const JSFunctionDef *s, int pos, int idx)
     return 0;
 }
 
+static int *build_freq_remap(JSContext *ctx, const uint16_t *freq, int count)
+{
+    int *sort_indices, *remap;
+    int i, gap, is_identity;
+
+    sort_indices = js_malloc(ctx, count * sizeof(*sort_indices));
+    if (!sort_indices)
+        return NULL;
+    for (i = 0; i < count; i++)
+        sort_indices[i] = i;
+
+    gap = 1;
+    while (gap < count / 3)
+        gap = gap * 3 + 1;
+    for (; gap >= 1; gap /= 3) {
+        for (i = gap; i < count; i++) {
+            int key = sort_indices[i];
+            uint16_t key_count = freq[key];
+            int j = i - gap;
+            while (j >= 0 && freq[sort_indices[j]] < key_count) {
+                sort_indices[j + gap] = sort_indices[j];
+                j -= gap;
+            }
+            sort_indices[j + gap] = key;
+        }
+    }
+
+    remap = js_malloc(ctx, count * sizeof(*remap));
+    if (!remap) {
+        js_free(ctx, sort_indices);
+        return NULL;
+    }
+    for (i = 0; i < count; i++)
+        remap[sort_indices[i]] = i;
+    js_free(ctx, sort_indices);
+
+    is_identity = 1;
+    for (i = 0; i < count; i++) {
+        if (remap[i] != i) {
+            is_identity = 0;
+            break;
+        }
+    }
+    if (is_identity) {
+        js_free(ctx, remap);
+        return NULL;
+    }
+    return remap;
+}
+
+static int bc_index_ref(int op, int *poff)
+{
+    switch (op) {
+    case OP_get_loc:
+    case OP_put_loc:
+    case OP_set_loc:
+    case OP_set_loc_uninitialized:
+    case OP_get_loc_check:
+    case OP_put_loc_check:
+    case OP_put_loc_check_init:
+    case OP_close_loc:
+    case OP_using_dispose:
+    case OP_using_dispose_async:
+        *poff = 1;
+        return 0;
+    case OP_make_loc_ref:
+        *poff = 5;
+        return 0;
+    case OP_get_var_ref:
+    case OP_put_var_ref:
+    case OP_set_var_ref:
+    case OP_get_var_ref_check:
+    case OP_put_var_ref_check:
+    case OP_put_var_ref_check_init:
+        *poff = 1;
+        return 1;
+    case OP_make_var_ref_ref:
+        *poff = 5;
+        return 1;
+    case OP_push_const:
+    case OP_fclosure:
+        *poff = 1;
+        return 2;
+    default:
+        return -1;
+    }
+}
+
+static bool permute_array(JSContext *ctx, void *base, int count, size_t size,
+                          const int *remap)
+{
+    uint8_t *tmp;
+    int i;
+
+    tmp = js_malloc(ctx, count * size);
+    if (!tmp)
+        return false;
+    for (i = 0; i < count; i++)
+        memcpy(tmp + remap[i] * size, (uint8_t *)base + i * size, size);
+    memcpy(base, tmp, count * size);
+    js_free(ctx, tmp);
+    return true;
+}
+
+static int remap_index(const int *remap, int count, int idx)
+{
+    if (idx < 0 || idx >= count)
+        return idx;
+    return remap[idx];
+}
+
+static void reorder_var_indices(JSContext *ctx, JSFunctionDef *s)
+{
+    uint8_t *buf = s->byte_code.buf;
+    const int len = s->byte_code.size;
+    uint16_t *freq[3] = { NULL, NULL, NULL };
+    int *remap[3] = { NULL, NULL, NULL };
+    int count[3], extra[10];
+    bool do_pass[3];
+    int i, j, pos, kind, off;
+
+    count[0] = s->var_count;
+    count[1] = s->closure_var_count;
+    count[2] = s->cpool_count;
+    do_pass[0] = count[0] > 4 && !s->has_eval_call;
+    do_pass[1] = count[1] > 4 && !s->has_eval_call;
+    do_pass[2] = count[2] > 256;
+    if (!do_pass[0] && !do_pass[1] && !do_pass[2])
+        return;
+
+    for (kind = 0; kind < 3; kind++) {
+        if (!do_pass[kind])
+            continue;
+        freq[kind] = js_mallocz(ctx, count[kind] * sizeof(uint16_t));
+        if (!freq[kind])
+            goto done;
+    }
+
+    for (pos = 0; pos < len;) {
+        int op = buf[pos];
+        int size = opcode_info[op].size;
+        int idx;
+
+        if (pos + size > len)
+            break;
+        kind = bc_index_ref(op, &off);
+        if (kind >= 0 && freq[kind]) {
+            idx = (kind == 2) ? (int)get_u32(buf + pos + off)
+                             : (int)get_u16(buf + pos + off);
+            if (idx < count[kind] && freq[kind][idx] < 65535)
+                freq[kind][idx]++;
+        }
+        pos += size;
+    }
+
+    if (freq[0]) {
+        extra[0] = s->home_object_var_idx;
+        extra[1] = s->this_active_func_var_idx;
+        extra[2] = s->new_target_var_idx;
+        extra[3] = s->this_var_idx;
+        extra[4] = s->arguments_var_idx;
+        extra[5] = s->func_var_idx;
+        extra[6] = s->var_object_idx;
+        extra[7] = s->var_object_idx;
+        extra[8] = s->arg_var_object_idx;
+        extra[9] = s->arguments_arg_idx;
+        for (i = 0; i < (int)countof(extra); i++) {
+            if (extra[i] >= 0 && extra[i] < count[0] &&
+                freq[0][extra[i]] < 65535)
+                freq[0][extra[i]]++;
+        }
+    }
+
+    for (kind = 0; kind < 3; kind++) {
+        if (!freq[kind])
+            continue;
+        remap[kind] = build_freq_remap(ctx, freq[kind], count[kind]);
+        js_free(ctx, freq[kind]);
+        freq[kind] = NULL;
+    }
+
+    if (remap[0]) {
+        for (i = 0; i < s->var_count; i++) {
+            if (s->vars[i].var_kind == JS_VAR_USING ||
+                s->vars[i].var_kind == JS_VAR_USING_METHOD) {
+                js_free(ctx, remap[0]);
+                remap[0] = NULL;
+                break;
+            }
+        }
+    }
+
+    if (remap[0]) {
+        if (!permute_array(ctx, s->vars, s->var_count, sizeof(*s->vars),
+                           remap[0])) {
+            js_free(ctx, remap[0]);
+            remap[0] = NULL;
+        } else {
+            int *idx_fields[] = {
+                &s->var_object_idx, &s->arg_var_object_idx,
+                &s->arguments_var_idx, &s->arguments_arg_idx,
+                &s->func_var_idx, &s->eval_ret_idx, &s->this_var_idx,
+                &s->new_target_var_idx, &s->this_active_func_var_idx,
+                &s->home_object_var_idx,
+            };
+
+            for (i = 0; i < s->var_count; i++) {
+                if (s->vars[i].scope_next >= 0)
+                    s->vars[i].scope_next =
+                        remap_index(remap[0], s->var_count, s->vars[i].scope_next);
+            }
+            for (i = 0; i < s->scope_count; i++) {
+                if (s->scopes[i].first >= 0)
+                    s->scopes[i].first =
+                        remap_index(remap[0], s->var_count, s->scopes[i].first);
+            }
+            for (i = 0; i < (int)countof(idx_fields); i++)
+                *idx_fields[i] = remap_index(remap[0], s->var_count,
+                                            *idx_fields[i]);
+        }
+    }
+
+    if (remap[1]) {
+        if (!permute_array(ctx, s->closure_var, s->closure_var_count,
+                           sizeof(*s->closure_var), remap[1])) {
+            js_free(ctx, remap[1]);
+            remap[1] = NULL;
+        }
+    }
+
+    if (remap[2]) {
+        if (!permute_array(ctx, s->cpool, s->cpool_count, sizeof(*s->cpool),
+                           remap[2])) {
+            js_free(ctx, remap[2]);
+            remap[2] = NULL;
+        }
+    }
+
+    for (pos = 0; pos < len;) {
+        int op = buf[pos];
+        int size = opcode_info[op].size;
+        int idx;
+
+        if (pos + size > len)
+            break;
+        kind = bc_index_ref(op, &off);
+        if (kind >= 0 && remap[kind]) {
+            if (kind == 2) {
+                idx = get_u32(buf + pos + off);
+                if (idx < count[2])
+                    put_u32(buf + pos + off, remap[2][idx]);
+            } else {
+                idx = get_u16(buf + pos + off);
+                if (idx < count[kind])
+                    put_u16(buf + pos + off, remap[kind][idx]);
+            }
+        }
+        pos += size;
+    }
+
+    if (remap[0] || remap[1]) {
+        for (i = 0; i < s->cpool_count; i++) {
+            JSFunctionBytecode *b;
+
+            if (JS_VALUE_GET_TAG(s->cpool[i]) != JS_TAG_FUNCTION_BYTECODE)
+                continue;
+            b = JS_VALUE_GET_PTR(s->cpool[i]);
+            for (j = 0; j < b->closure_var_count; j++) {
+                JSClosureVar *cv = &b->closure_var[j];
+
+                if (remap[0] && cv->closure_type == JS_CLOSURE_LOCAL) {
+                    if (cv->var_idx < s->var_count)
+                        cv->var_idx = remap[0][cv->var_idx];
+                } else if (remap[1] &&
+                           (cv->closure_type == JS_CLOSURE_REF ||
+                            cv->closure_type == JS_CLOSURE_GLOBAL_REF)) {
+                    if (cv->var_idx < s->closure_var_count)
+                        cv->var_idx = remap[1][cv->var_idx];
+                }
+            }
+        }
+    }
+
+    if (remap[1] && s->module) {
+        JSModuleDef *m = s->module;
+
+        for (i = 0; i < m->import_entries_count; i++) {
+            m->import_entries[i].var_idx =
+                remap_index(remap[1], s->closure_var_count,
+                            m->import_entries[i].var_idx);
+        }
+        for (i = 0; i < m->export_entries_count; i++) {
+            JSExportEntry *me = &m->export_entries[i];
+
+            if (me->export_type == JS_EXPORT_TYPE_LOCAL)
+                me->u.local.var_idx =
+                    remap_index(remap[1], s->closure_var_count,
+                                me->u.local.var_idx);
+        }
+    }
+
+done:
+    for (kind = 0; kind < 3; kind++) {
+        js_free(ctx, freq[kind]);
+        js_free(ctx, remap[kind]);
+    }
+}
+
 /* Downgrades the TDZ checks that cannot fail: a local or closure variable that
    is surely initialized on every path reaching the check. The tracked state is
    linear and conservative: every jump target resets it, and so does ret. Only
@@ -37778,6 +38086,7 @@ static JSValue js_create_function(JSContext *ctx, JSFunctionDef *fd)
 #endif
 
     tdz_optimize(ctx, fd);
+    reorder_var_indices(ctx, fd);
 
     if (resolve_labels(ctx, fd))
         goto fail;
