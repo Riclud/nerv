@@ -144,7 +144,7 @@ pub fn declare<'js>(
 /// The `import.meta` of a module: `url` (a file:// URL for files) and `main`,
 /// true only for the module nerv was asked to run; a file also has its
 /// `filename` and `dirname` (and Bun's `path`, `dir` and `file`).
-fn declare_meta<'js>(
+pub(crate) fn declare_meta<'js>(
     ctx: &Ctx<'js>,
     module: Module<'js, Declared>,
     name: &str,
