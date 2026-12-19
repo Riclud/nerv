@@ -51,6 +51,40 @@ const bridgeRoundtrip = (): void => {
   measure("all 1000 rows changed", (round) => tree(1000, round + 1))
 }
 
+// The engine render path: the live JS tree walked in Rust, diffed against the
+// tree it kept for the label, and answered as patch text. The comparison point
+// for the buffer path (project F).
+const renderRoundtrip = (): void => {
+  const render = (
+    globalThis as { __nervUi?: { render?: (label: string, nodes: unknown[]) => { kind: string; text: string } | null } }
+  ).__nervUi?.render
+
+  if (!render) {
+    console.log("engine render: skipped (no __nervUi.render)")
+
+    return
+  }
+
+  const rounds = 20
+
+  const measure = (label: string, next: (round: number) => unknown[]): void => {
+    let started = performance.now()
+    let bytes = 0
+
+    for (let round = 0; round < rounds; round++) {
+      bytes = render("bench", next(round))?.text.length ?? 0
+    }
+
+    const ms = (performance.now() - started) / rounds
+
+    console.log(`engine render ${label}: ${ms.toFixed(2)} ms per call, patch ~${bytes}B`)
+  }
+
+  measure("equal trees", () => tree(1000, 0))
+  measure("10 of 1000 rows changed", (round) => tree(1000, round + 1, 10))
+  measure("all 1000 rows changed", (round) => tree(1000, round + 1))
+}
+
 // The interpreter alone: no bridge, no ops — plain JS work on JSON.
 const pureJson = (): void => {
   const source = tree(2000, 0)
@@ -99,5 +133,6 @@ let checksum = 0
 void checksum
 
 bridgeRoundtrip()
+renderRoundtrip()
 pureJson()
 strings()
