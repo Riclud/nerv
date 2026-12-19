@@ -1,0 +1,45 @@
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+
+jobs:
+  rust:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Test the workspace
+        run: cargo test --workspace --locked
+
+  runtime:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Checkout the pulsar SDK
+        shell: bash
+        run: git clone --depth 1 https://github.com/Riclud/pulsar.git ../pulsar
+
+      - name: Link the SDK into node_modules
+        shell: bash
+        run: |
+          mkdir -p node_modules
+          ln -sfn ../../pulsar/core/sdk node_modules/pulsar
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Build nerv
+        run: cargo build --locked -p nerv-cli
+
+      - name: Run the pulsar-runtime tests on nerv
+        run: ./target/debug/nerv test packages/pulsar-runtime
