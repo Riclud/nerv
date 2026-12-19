@@ -175,18 +175,29 @@ fn call_sync<'js>(ctx: Ctx<'js>, args: Rest<Value<'js>>) -> Result<Value<'js>> {
 
     // The render path reads the app's nodes where they already live:
     // converting them into op values would cost more than the work itself.
-    if name == "ui.render" {
+    if name == "ui.render" || name == "ui.renderBuffer" {
+        let message = if name == "ui.render" {
+            "ui.render needs a label and the nodes"
+        } else {
+            "ui.renderBuffer needs a label and the nodes"
+        };
         let mut raw = args.into_iter();
 
         let Some(label) = raw.next().and_then(|label| label.as_string().and_then(|text| text.to_string().ok())) else {
-            return Err(Exception::throw_type(&ctx, "ui.render needs a label and the nodes"));
+            return Err(Exception::throw_type(&ctx, message));
         };
 
         let Some(nodes) = raw.next() else {
-            return Err(Exception::throw_type(&ctx, "ui.render needs a label and the nodes"));
+            return Err(Exception::throw_type(&ctx, message));
         };
 
-        let Some((kind, text)) = crate::render::render(&ctx, &label, &nodes) else {
+        let answer = if name == "ui.render" {
+            crate::render::render(&ctx, &label, &nodes)
+        } else {
+            crate::render::render_buffer(&ctx, &label, &nodes)
+        };
+
+        let Some((kind, text)) = answer else {
             return Ok(Value::new_null(ctx));
         };
 

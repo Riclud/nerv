@@ -62,6 +62,10 @@ pub fn remember(label: &str, data: &[u8]) -> Result<(), BufferError> {
     Ok(())
 }
 
+pub fn forget(label: &str) {
+    MIRRORS.lock().expect("the mirror registry locks").remove(label);
+}
+
 pub fn diff_cached(label: &str, data: &[u8]) -> Result<Option<String>, BufferError> {
     let next = TreeBuffer::parse(data)?;
     let next_paths = NodePaths::build(&next)?;

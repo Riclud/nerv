@@ -12,7 +12,8 @@ use std::collections::HashMap;
 
 use crate::json::{push_json_bytes, wtf8};
 use crate::jsnum::format_number;
-
+use crate::tree_buffer::BufferWriter;
+use crate::tree_diff;
 /// Bounded by the parse of the walk's own text: serde_json stops at 128
 /// nested values, and one node nests a few levels (object, props, children).
 const MAX_DEPTH: usize = 48;
@@ -835,15 +836,11 @@ pub(crate) fn diff_trees(previous: &Json, next: &Json) -> Option<Vec<Json>> {
     Some(patches)
 }
 
-/// The whole render: walk the app's nodes into text, diff against the tree
-/// the window's previous call left, and answer with the patch text — or the
-/// full tree when nothing can be matched. The parsed next tree stays as that
-/// window's cache.
-pub fn render<'js>(ctx: &Ctx<'js>, label: &str, nodes: &Value<'js>) -> Option<(String, String)> {
-    let Some(roots) = nodes.as_array() else { return None };
-
+/// The app's roots walked into serialized text, and that text parsed when
+/// serde takes it: both render paths read the same tree from here.
+fn walk_roots<'js>(ctx: &Ctx<'js>, nodes: &Value<'js>) -> Option<(String, Option<Json>)> {
+    let roots = nodes.as_array()?;
     let roots: Vec<Value<'js>> = roots.iter::<Value<'js>>().collect::<Result<Vec<_>, _>>().ok()?;
-
     let fields = Fields::new(ctx);
     let mut text = String::from("[");
 
@@ -860,15 +857,25 @@ pub fn render<'js>(ctx: &Ctx<'js>, label: &str, nodes: &Value<'js>) -> Option<(S
     // The cache and the diff read the parsed text: a serde parse of the walk's
     // own output costs far less than building a second graph while walking.
     // Its one gap is a lone surrogate, which the host's JSON takes and strict
-    // serde does not: that text goes out as a full tree, and the cache drops
-    // so the next render cannot diff against a stale one.
-    let next: Json = match serde_json::from_str(&text) {
-        Ok(next) => next,
-        Err(_) => {
-            PREVIOUS.lock().expect("the render cache locks").remove(label);
+    // serde does not.
+    let parsed = serde_json::from_str(&text).ok();
 
-            return Some((String::from("full"), text));
-        }
+    Some((text, parsed))
+}
+
+/// The whole render: walk the app's nodes into text, diff against the tree
+/// the window's previous call left, and answer with the patch text — or the
+/// full tree when nothing can be matched. The parsed next tree stays as that
+/// window's cache.
+pub fn render<'js>(ctx: &Ctx<'js>, label: &str, nodes: &Value<'js>) -> Option<(String, String)> {
+    let (text, parsed) = walk_roots(ctx, nodes)?;
+
+    // A text serde cannot take goes out as a full tree, and the cache drops
+    // so the next render cannot diff against a stale one.
+    let Some(next) = parsed else {
+        PREVIOUS.lock().expect("the render cache locks").remove(label);
+
+        return Some((String::from("full"), text));
     };
 
     let mut cache = PREVIOUS.lock().expect("the render cache locks");
@@ -891,5 +898,34 @@ pub fn render<'js>(ctx: &Ctx<'js>, label: &str, nodes: &Value<'js>) -> Option<(S
     cache.insert(label.to_string(), next);
 
     Some((kind.to_string(), out))
+}
+
+/// The same render over the flat buffer: the walk's tree is written into NFB1,
+/// diffed against the window's mirror, and answered in the same shape.
+pub fn render_buffer<'js>(
+    ctx: &Ctx<'js>,
+    label: &str,
+    nodes: &Value<'js>,
+) -> Option<(String, String)> {
+    let (text, parsed) = walk_roots(ctx, nodes)?;
+
+    let Some(next) = parsed else {
+        tree_diff::forget(label);
+
+        return Some((String::from("full"), text));
+    };
+
+    let data = BufferWriter::from_tree(&next, 1).ok()?;
+
+    match tree_diff::diff_cached(label, &data) {
+        Ok(Some(patches)) if patches == "[]" => Some((String::from("none"), String::new())),
+        Ok(Some(patches)) => Some((String::from("patch"), patches)),
+        Ok(None) => Some((String::from("full"), text)),
+        Err(_) => {
+            tree_diff::forget(label);
+
+            Some((String::from("full"), text))
+        }
+    }
 }
 

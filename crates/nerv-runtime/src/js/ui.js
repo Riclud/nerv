@@ -31,6 +31,11 @@ export const diff = (previous, next) => {
 // serialize and diff never run, and no serialized tree becomes a JS object.
 export const render = (label, nodes) => opSync("ui.render", label, nodes)
 
+// The same render over the flat buffer: the engine writes the walked tree into
+// NFB1, keeps a mirror per label and diffs columns. The answer is the same
+// { kind, text } object render returns.
+export const renderBuffer = (label, nodes) => opSync("ui.renderBuffer", label, nodes)
+
 // The same diff, with the patches as the JSON text the host reads. The walk
 // reads both trees where they already live, so no patch ever becomes a JS
 // object: the bridge carries bytes, not structures.
@@ -44,4 +49,4 @@ export const diffRaw = (previous, next) => {
 // `previous` on the next rerender, and the engine keeps its copy in Rust.
 let last = null
 
-globalThis.__nervUi = { diff, diffRaw, render }
+globalThis.__nervUi = { diff, diffRaw, render, renderBuffer }
