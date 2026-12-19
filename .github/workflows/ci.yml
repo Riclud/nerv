@@ -28,7 +28,9 @@ jobs:
 
       - name: Checkout the pulsar SDK
         shell: bash
-        run: git clone --depth 1 https://github.com/Riclud/pulsar.git ../pulsar
+        run: |
+          git clone --filter=blob:none https://github.com/Riclud/pulsar.git ../pulsar
+          git -C ../pulsar checkout c399c04f3a8b1adabba3d005ec5400ff27b087b1
 
       - name: Link the SDK into node_modules
         shell: bash
