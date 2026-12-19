@@ -21,6 +21,20 @@ jobs:
       - name: Test the workspace
         run: cargo test --workspace --locked
 
+  portable:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Check the binary
+        run: cargo check --locked -p nerv-cli
+
   runtime:
     runs-on: ubuntu-latest
     steps:

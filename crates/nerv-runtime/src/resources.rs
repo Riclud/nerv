@@ -41,6 +41,7 @@ pub enum Resource {
     /// A watch on files, with inotify behind it.
     Watch(crate::watch::Watcher),
     /// The arrivals of one signal.
+    #[cfg(unix)]
     Signal(tokio::signal::unix::Signal),
     /// The program's own standard input.
     Stdin(tokio::io::Stdin),

@@ -8,18 +8,78 @@ mod files;
 mod http;
 mod intl;
 mod modules;
+#[cfg(unix)]
 mod net_info;
+#[cfg(not(unix))]
+mod net_info {
+    use nerv_engine::{OpError, Value};
+
+    pub fn network_interfaces() -> Result<Value, OpError> {
+        Ok(Value::Object(Vec::new()))
+    }
+}
 mod ops;
 mod packages;
 mod resources;
+#[cfg(unix)]
 mod signals;
+#[cfg(not(unix))]
+mod signals {
+    use std::sync::Arc;
+
+    use nerv_engine::{OpError, Value};
+
+    use crate::resources::Resources;
+
+    pub fn open(
+        _resources: &Resources,
+        _io: &tokio::runtime::Handle,
+        _number: i32,
+    ) -> Result<Value, OpError> {
+        Err(OpError::new(
+            "ENOSYS",
+            "ENOSYS: signals are not supported here",
+        ))
+    }
+
+    pub async fn next(_resources: Arc<Resources>, _id: u64) -> Result<Value, OpError> {
+        Err(OpError::new(
+            "ENOSYS",
+            "ENOSYS: signals are not supported here",
+        ))
+    }
+}
 mod sqlite;
 mod sys_info;
 mod tsconfig;
 mod typescript;
 mod ui;
 mod urls;
+#[cfg(target_os = "linux")]
 mod watch;
+#[cfg(not(target_os = "linux"))]
+mod watch {
+    use std::path::PathBuf;
+    use std::sync::Arc;
+
+    use nerv_engine::{OpError, Value};
+
+    use crate::resources::Resources;
+
+    pub struct Watcher;
+
+    pub fn start(
+        _resources: &Resources,
+        _path: PathBuf,
+        _recursive: bool,
+    ) -> Result<Value, OpError> {
+        Err(OpError::new("ENOSYS", "ENOSYS: fs.watch is Linux only"))
+    }
+
+    pub async fn next(_resources: Arc<Resources>, _id: u64) -> Result<Value, OpError> {
+        Err(OpError::new("ENOSYS", "ENOSYS: fs.watch is Linux only"))
+    }
+}
 mod worker;
 
 use std::fmt;

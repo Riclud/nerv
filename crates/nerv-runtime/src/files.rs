@@ -121,17 +121,18 @@ fn read_many(paths: &[PathBuf]) -> Result<Value, OpError> {
 /// Up to `size` bytes from `at`, fewer at the end of the file. The file is opened for this
 /// read alone, so nothing is shared between reads.
 fn read_at(path: &Path, at: u64, size: usize) -> Result<Value, OpError> {
-    use std::os::unix::fs::FileExt;
+    use std::io::{Read, Seek, SeekFrom};
 
     let fail = |error| io_error(error, "read", path.display());
-    let file = std::fs::File::open(path).map_err(fail)?;
+    let mut file = std::fs::File::open(path).map_err(fail)?;
+
+    file.seek(SeekFrom::Start(at)).map_err(fail)?;
+
     let mut bytes = vec![0; size];
     let mut filled = 0;
 
     while filled < size {
-        let read = file
-            .read_at(&mut bytes[filled..], at + filled as u64)
-            .map_err(fail)?;
+        let read = file.read(&mut bytes[filled..]).map_err(fail)?;
 
         if read == 0 {
             break;
@@ -321,8 +322,28 @@ fn copy_many(pairs: &[(PathBuf, PathBuf)]) -> Result<Value, OpError> {
     Ok(Value::Undefined)
 }
 
+#[cfg(unix)]
 fn symlink(target: &Path, link: &Path) -> Result<Value, OpError> {
     std::os::unix::fs::symlink(target, link).map_err(|error| {
+        io_error(
+            error,
+            "link",
+            format!("{} to {}", target.display(), link.display()),
+        )
+    })?;
+
+    Ok(Value::Undefined)
+}
+
+#[cfg(windows)]
+fn symlink(target: &Path, link: &Path) -> Result<Value, OpError> {
+    let made = if std::fs::metadata(target).is_ok_and(|metadata| metadata.is_dir()) {
+        std::os::windows::fs::symlink_dir(target, link)
+    } else {
+        std::os::windows::fs::symlink_file(target, link)
+    };
+
+    made.map_err(|error| {
         io_error(
             error,
             "link",
@@ -387,6 +408,6 @@ fn chmod(path: &Path, mode: u32) -> Result<Value, OpError> {
 }
 
 #[cfg(not(unix))]
-fn chmod(_path: &str, _mode: u32) -> Result<Value, OpError> {
+fn chmod(_path: &Path, _mode: u32) -> Result<Value, OpError> {
     Ok(Value::Undefined)
 }

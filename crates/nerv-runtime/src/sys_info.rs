@@ -1,5 +1,6 @@
 //! What Node's `os` tells about the machine: memory, uptime, load, the kernel and the user.
 
+#[cfg(unix)]
 use std::ffi::CStr;
 
 use nerv_engine::{OpError, Value};
@@ -28,6 +29,7 @@ fn first_numbers(path: &str, count: usize) -> Vec<Value> {
     numbers
 }
 
+#[cfg(unix)]
 fn field(bytes: &[libc::c_char]) -> String {
     // SAFETY: the kernel fills each utsname field with a NUL-terminated string.
     unsafe { CStr::from_ptr(bytes.as_ptr()) }
@@ -54,6 +56,7 @@ pub fn load_average() -> Value {
 }
 
 /// `release`, `version` and `machine` of the kernel.
+#[cfg(unix)]
 pub fn kernel() -> Result<Value, OpError> {
     // SAFETY: utsname is plain bytes, and uname fills it.
     let mut name: libc::utsname = unsafe { std::mem::zeroed() };
@@ -72,7 +75,20 @@ pub fn kernel() -> Result<Value, OpError> {
     ]))
 }
 
+#[cfg(not(unix))]
+pub fn kernel() -> Result<Value, OpError> {
+    Ok(Value::Object(vec![
+        ("release".into(), Value::String(String::new())),
+        ("version".into(), Value::String(String::new())),
+        (
+            "machine".into(),
+            Value::String(std::env::consts::ARCH.to_string()),
+        ),
+    ]))
+}
+
 /// The current user from the password database.
+#[cfg(unix)]
 pub fn user() -> Value {
     // SAFETY: getpwuid gives a pointer to static data, read at once, or null.
     let (uid, entry) = unsafe {
@@ -121,5 +137,23 @@ pub fn user() -> Value {
         ("username".into(), name),
         ("homedir".into(), home),
         ("shell".into(), shell),
+    ])
+}
+
+#[cfg(not(unix))]
+pub fn user() -> Value {
+    let username = std::env::var("USERNAME")
+        .or_else(|_| std::env::var("USER"))
+        .unwrap_or_default();
+    let homedir = std::env::var("USERPROFILE")
+        .or_else(|_| std::env::var("HOME"))
+        .unwrap_or_default();
+
+    Value::Object(vec![
+        ("uid".into(), Value::Number(0.0)),
+        ("gid".into(), Value::Number(0.0)),
+        ("username".into(), Value::String(username)),
+        ("homedir".into(), Value::String(homedir)),
+        ("shell".into(), Value::Null),
     ])
 }
