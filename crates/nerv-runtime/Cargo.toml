@@ -4,6 +4,8 @@ description = "nerv's runtime: the event loop, ops and the nerv:* modules"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
 
 [dependencies]
 nerv-engine.workspace = true

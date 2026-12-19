@@ -6,6 +6,8 @@ members = ["crates/nerv-cli", "crates/nerv-runtime", "crates/nerv-engine", "crat
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.98"
+license = "MIT"
+repository = "https://github.com/Riclud/nerv"
 
 [workspace.dependencies]
 nerv-engine = { path = "crates/nerv-engine" }
