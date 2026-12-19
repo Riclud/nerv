@@ -17,6 +17,20 @@ How it grows: [docs/plan.md](docs/plan.md).
 
 ## Using it
 
+Install from GitHub Releases:
+
+```sh
+curl -fsSL https://get.nervjs.org | sh
+```
+
+On Windows:
+
+```powershell
+powershell -c "irm https://get.nervjs.org/install.ps1 | iex"
+```
+
+Or build from source:
+
 ```
 cargo build --release
 target/release/nerv run script.ts [args...]

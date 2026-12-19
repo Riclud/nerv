@@ -1,0 +1,7 @@
+name = "nerv-install"
+main = "src/index.ts"
+compatibility_date = "2026-10-01"
+
+routes = [
+  { pattern = "get.nervjs.org", custom_domain = true }
+]

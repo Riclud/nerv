@@ -1,0 +1,44 @@
+name: Install
+
+on:
+  push:
+    paths:
+      - "install.sh"
+      - "install.ps1"
+      - ".github/workflows/install.yml"
+  workflow_dispatch:
+
+jobs:
+  unix:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run the bootstrap
+        run: sh install.sh
+
+      - name: Check nerv
+        run: |
+          export PATH="$HOME/.local/bin:$PATH"
+          printf 'console.log("nerv-ok")\n' > "$RUNNER_TEMP/hello.ts"
+          nerv run "$RUNNER_TEMP/hello.ts" | grep -q nerv-ok
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run the bootstrap
+        shell: pwsh
+        run: ./install.ps1
+
+      - name: Check nerv
+        shell: pwsh
+        run: |
+          $env:PATH = "$env:LOCALAPPDATA\nerv\bin;$env:PATH"
+          "console.log('nerv-ok')" | Set-Content "$env:RUNNER_TEMP\hello.ts"
+          nerv run "$env:RUNNER_TEMP\hello.ts" | Select-String -Pattern "nerv-ok"
