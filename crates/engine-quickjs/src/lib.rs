@@ -14,6 +14,7 @@ mod stack;
 mod text;
 mod timers;
 mod render;
+mod tree_buffer;
 mod ui;
 
 use std::rc::Rc;
