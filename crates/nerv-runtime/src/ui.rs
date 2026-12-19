@@ -16,7 +16,10 @@ fn entries(value: &Value) -> &Entries {
 }
 
 fn field<'a>(entries: &'a Entries, name: &str) -> Option<&'a Value> {
-    entries.iter().find(|(key, _)| key == name).map(|(_, value)| value)
+    entries
+        .iter()
+        .find(|(key, _)| key == name)
+        .map(|(_, value)| value)
 }
 
 fn path_of(value: &Value) -> &str {
@@ -80,9 +83,8 @@ fn json_same(left: &Value, right: &Value) -> bool {
             a.len() == b.len() && a.iter().zip(b).all(|(x, y)| json_same(x, y))
         }
         (Value::Object(a), Value::Object(b)) => same_entries_ignoring_undefined(a, b),
-        (Value::Bytes(bytes), Value::Object(entries)) | (Value::Object(entries), Value::Bytes(bytes)) => {
-            bytes_same_as_entries(bytes, entries)
-        }
+        (Value::Bytes(bytes), Value::Object(entries))
+        | (Value::Object(entries), Value::Bytes(bytes)) => bytes_same_as_entries(bytes, entries),
         _ => left == right,
     }
 }
@@ -90,10 +92,14 @@ fn json_same(left: &Value, right: &Value) -> bool {
 /// A typed array vs an object as `JSON.stringify` sees them: the bytes become
 /// the index entries `{"0":…,"1":…}`, so an index-keyed object is the same.
 fn bytes_same_as_entries(bytes: &[u8], entries: &Entries) -> bool {
-    let mut live = entries.iter().filter(|(_, value)| !matches!(value, Value::Undefined));
+    let mut live = entries
+        .iter()
+        .filter(|(_, value)| !matches!(value, Value::Undefined));
 
     for (index, byte) in bytes.iter().enumerate() {
-        let Some((key, value)) = live.next() else { return false };
+        let Some((key, value)) = live.next() else {
+            return false;
+        };
 
         if key != &index.to_string() {
             return false;
@@ -130,9 +136,7 @@ fn same_entries_ignoring_undefined(a: &Entries, b: &Entries) -> bool {
 fn same_events(a: Option<&[Value]>, b: Option<&[Value]>) -> bool {
     match (a, b) {
         (None, None) => true,
-        (Some(a), Some(b)) => {
-            a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x == y)
-        }
+        (Some(a), Some(b)) => a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x == y),
         (None, Some(b)) => b.is_empty(),
         (Some(a), None) => a.is_empty(),
     }
@@ -246,7 +250,11 @@ fn keyed_child_ops(previous: &Value, next: &Value) -> Option<ChildOps> {
 
         // As `order.indexOf(path, index)`: not found reads as the last slot,
         // and `order` is thrown away after the loop, as in the SDK.
-        let found = order.get(index..).unwrap_or(&[]).iter().position(|seen| seen == path);
+        let found = order
+            .get(index..)
+            .unwrap_or(&[])
+            .iter()
+            .position(|seen| seen == path);
         let at = found.map_or(order.len().saturating_sub(1), |found| index + found);
 
         if at < order.len() {
@@ -309,7 +317,9 @@ fn shallow_patch(next: &Value) -> Value {
 }
 
 fn lookup(map: &[(String, usize)], path: &str) -> Option<usize> {
-    map.iter().find(|(seen, _)| seen == path).map(|(_, index)| *index)
+    map.iter()
+        .find(|(seen, _)| seen == path)
+        .map(|(_, index)| *index)
 }
 
 fn diff_node(previous: &Value, next: &Value, patches: &mut Vec<Value>) {
@@ -366,7 +376,9 @@ pub fn diff(previous: Value, next: Value) -> Result<Value, OpError> {
     let patches = match (&previous, &next) {
         (Value::Array(a), Value::Array(b))
             if a.len() == b.len()
-                && a.iter().zip(b).all(|(before, after)| path_of(before) == path_of(after)) =>
+                && a.iter()
+                    .zip(b)
+                    .all(|(before, after)| path_of(before) == path_of(after)) =>
         {
             let mut patches = Vec::new();
 

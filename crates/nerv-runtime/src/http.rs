@@ -325,11 +325,10 @@ pub fn reply(
     body: Vec<u8>,
     gone: u64,
 ) -> Result<Value, OpError> {
-    let response = head(status, headers)
-        .and_then(|head| {
-            head.body(Full::new(Bytes::from(body)).boxed())
-                .map_err(|error| OpError::new("EINVAL", format!("EINVAL: {error}")))
-        });
+    let response = head(status, headers).and_then(|head| {
+        head.body(Full::new(Bytes::from(body)).boxed())
+            .map_err(|error| OpError::new("EINVAL", format!("EINVAL: {error}")))
+    });
 
     resources.close(gone);
 

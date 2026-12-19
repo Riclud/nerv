@@ -421,9 +421,10 @@ impl SyncOps for Host {
             "sqlite.run" => self
                 .databases
                 .run(args.id(0)?, &args.string(1)?, args.take(2)),
-            "sqlite.runMany" => self
-                .databases
-                .run_many(args.id(0)?, &args.string(1)?, args.take(2)),
+            "sqlite.runMany" => {
+                self.databases
+                    .run_many(args.id(0)?, &args.string(1)?, args.take(2))
+            }
             "sqlite.query" => {
                 let id = args.id(0)?;
                 let sql = args.string(1)?;

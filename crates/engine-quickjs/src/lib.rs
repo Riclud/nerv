@@ -4,16 +4,16 @@ mod console;
 mod control;
 mod globals;
 mod inspect;
-mod json;
 mod jsnum;
+mod json;
 mod modules;
 mod ops;
 mod rejections;
+mod render;
 mod script;
 mod stack;
 mod text;
 mod timers;
-mod render;
 mod tree_buffer;
 #[cfg_attr(not(test), allow(dead_code))]
 mod tree_diff;
@@ -208,13 +208,11 @@ impl Engine for QuickJs {
         let modules = self.modules.clone();
 
         let promise = self.turn(|ctx| {
-            let declared = match modules
-                .bytecode(name, &code)
-                .and_then(|bytecode| {
-                    // SAFETY: the bytecode comes from this engine's own writer, and the
-                    // context is alive for the value it makes.
-                    unsafe { Module::load(ctx.clone(), &bytecode) }.ok()
-                }) {
+            let declared = match modules.bytecode(name, &code).and_then(|bytecode| {
+                // SAFETY: the bytecode comes from this engine's own writer, and the
+                // context is alive for the value it makes.
+                unsafe { Module::load(ctx.clone(), &bytecode) }.ok()
+            }) {
                 Some(module) => modules::declare_meta(ctx, module, name, true)?,
                 None => {
                     let module = modules::declare(ctx, name, code.clone(), true)?;

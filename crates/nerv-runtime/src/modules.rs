@@ -116,7 +116,11 @@ impl FileModules {
     // A file named by the hash of what was compiled and by which nerv, so a changed file or
     // another nerv never reads the wrong one.
     fn cache_file(&self, name: &str, code: &str) -> Option<PathBuf> {
-        Some(self.cache.as_ref()?.join(bytecode_file_name(&stable_name(name), code)))
+        Some(
+            self.cache
+                .as_ref()?
+                .join(bytecode_file_name(&stable_name(name), code)),
+        )
     }
 }
 
@@ -165,7 +169,10 @@ pub fn bytecode_file_name(name: &str, code: &str) -> String {
         .map(|byte| format!("{byte:02x}"))
         .collect();
 
-    format!("nerv-{}-{BYTECODE_FORMAT}-{key}.qbc", env!("CARGO_PKG_VERSION"))
+    format!(
+        "nerv-{}-{BYTECODE_FORMAT}-{key}.qbc",
+        env!("CARGO_PKG_VERSION")
+    )
 }
 
 /// The app's own directory of precompiled bytecode, when it ships one.

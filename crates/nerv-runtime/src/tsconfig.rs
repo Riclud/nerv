@@ -47,7 +47,12 @@ fn read(path: &Path) -> Option<CompilerOptions> {
     let value: serde_json::Value = serde_json::from_str(&strip_comments(&text)).ok()?;
     let options = value.get("compilerOptions")?;
 
-    let string = |name: &str| options.get(name).and_then(|value| value.as_str()).map(String::from);
+    let string = |name: &str| {
+        options
+            .get(name)
+            .and_then(|value| value.as_str())
+            .map(String::from)
+    };
 
     Some(CompilerOptions {
         jsx: string("jsx"),
@@ -133,7 +138,7 @@ pub fn default_jsx() -> JsxSettings {
 
 pub fn jsx(options: Option<&CompilerOptions>) -> JsxSettings {
     let Some(options) = options else {
-        return default_jsx()
+        return default_jsx();
     };
 
     let jsx = options.jsx.as_deref();
@@ -141,7 +146,12 @@ pub fn jsx(options: Option<&CompilerOptions>) -> JsxSettings {
     if jsx == Some("react-jsx") || jsx == Some("react-jsxdev") {
         return JsxSettings {
             runtime: JsxRuntime::Automatic,
-            import_source: Some(options.jsx_import_source.clone().unwrap_or_else(|| "react".into())),
+            import_source: Some(
+                options
+                    .jsx_import_source
+                    .clone()
+                    .unwrap_or_else(|| "react".into()),
+            ),
             pragma: options.jsx_factory.clone(),
             pragma_frag: options.jsx_fragment_factory.clone(),
             development: jsx == Some("react-jsxdev"),
@@ -152,7 +162,12 @@ pub fn jsx(options: Option<&CompilerOptions>) -> JsxSettings {
         return JsxSettings {
             runtime: JsxRuntime::Classic,
             import_source: None,
-            pragma: Some(options.jsx_factory.clone().unwrap_or_else(|| "React.createElement".into())),
+            pragma: Some(
+                options
+                    .jsx_factory
+                    .clone()
+                    .unwrap_or_else(|| "React.createElement".into()),
+            ),
             pragma_frag: Some(
                 options
                     .jsx_fragment_factory

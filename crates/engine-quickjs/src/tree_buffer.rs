@@ -303,7 +303,12 @@ impl<'a> TreeBuffer<'a> {
     }
 
     pub fn children(&self, node: u32) -> Result<U32Range<'a>, BufferError> {
-        self.range(Section::Child, Section::ChildStart, node, Section::ChildCount)
+        self.range(
+            Section::Child,
+            Section::ChildStart,
+            node,
+            Section::ChildCount,
+        )
     }
 
     pub fn props(&self, node: u32) -> Result<PropRange<'a>, BufferError> {
@@ -322,11 +327,21 @@ impl<'a> TreeBuffer<'a> {
     }
 
     pub fn item_keys(&self, node: u32) -> Result<U32Range<'a>, BufferError> {
-        self.range(Section::ItemKey, Section::ItemKeyStart, node, Section::ItemKeyCount)
+        self.range(
+            Section::ItemKey,
+            Section::ItemKeyStart,
+            node,
+            Section::ItemKeyCount,
+        )
     }
 
     pub fn events(&self, node: u32) -> Result<U32Range<'a>, BufferError> {
-        self.range(Section::Event, Section::EventStart, node, Section::EventCount)
+        self.range(
+            Section::Event,
+            Section::EventStart,
+            node,
+            Section::EventCount,
+        )
     }
 
     pub fn key(&self, node: u32) -> Result<u32, BufferError> {
@@ -454,7 +469,11 @@ impl<'a> TreeBuffer<'a> {
             .get(at..at + DIRECTORY_ENTRY_SIZE)
             .ok_or(BufferError::BadDirectory)?;
 
-        Ok((u32_from(entry, 0)?, u32_from(entry, 4)?, u32_from(entry, 8)?))
+        Ok((
+            u32_from(entry, 0)?,
+            u32_from(entry, 4)?,
+            u32_from(entry, 8)?,
+        ))
     }
 
     fn validate(&self) -> Result<(), BufferError> {
@@ -656,7 +675,6 @@ fn u32_from(data: &[u8], at: usize) -> Result<u32, BufferError> {
     Ok(u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
 }
 
-
 /// Builds an NFB1 buffer column by column. Sections are laid out in `finish`,
 /// so appends never move what was written before.
 pub struct BufferWriter {
@@ -687,7 +705,12 @@ impl BufferWriter {
         Ok(writer.finish())
     }
 
-    fn node(&mut self, node: &serde_json::Value, parent: u32, depth: u16) -> Result<u32, BufferError> {
+    fn node(
+        &mut self,
+        node: &serde_json::Value,
+        parent: u32,
+        depth: u16,
+    ) -> Result<u32, BufferError> {
         let record = node.as_object().ok_or(BufferError::BadRange)?;
         let id = record.get("id").and_then(|id| id.as_u64()).unwrap_or(0) as u32;
         let type_id = match record.get("type").and_then(|kind| kind.as_str()) {
@@ -881,10 +904,14 @@ impl BufferWriter {
     }
 
     fn set_value_index(&mut self, slot: u32, value: u32) {
-        let offset = u32_at(&self.columns[Section::ValueIndex as usize], value as usize * 4);
+        let offset = u32_at(
+            &self.columns[Section::ValueIndex as usize],
+            value as usize * 4,
+        );
         let at = slot as usize * 4;
 
-        self.columns[Section::ValueIndex as usize][at..at + 4].copy_from_slice(&offset.to_le_bytes());
+        self.columns[Section::ValueIndex as usize][at..at + 4]
+            .copy_from_slice(&offset.to_le_bytes());
     }
 
     fn reserve_props(&mut self, count: u32) -> u32 {
@@ -902,7 +929,8 @@ impl BufferWriter {
         let at = index as usize * 8;
 
         self.columns[Section::Prop as usize][at..at + 4].copy_from_slice(&entry.0.to_le_bytes());
-        self.columns[Section::Prop as usize][at + 4..at + 8].copy_from_slice(&entry.1.to_le_bytes());
+        self.columns[Section::Prop as usize][at + 4..at + 8]
+            .copy_from_slice(&entry.1.to_le_bytes());
     }
 
     fn begin_node(&mut self, id: u32, type_id: u32, parent: u32, depth: u16) -> u32 {
@@ -1005,7 +1033,8 @@ impl BufferWriter {
 
     pub fn finish(self) -> Vec<u8> {
         let node_count = (self.columns[Section::NodeID as usize].len() / 4) as u32;
-        let string_count = ((self.columns[Section::StringOffset as usize].len() / 4).saturating_sub(1)) as u32;
+        let string_count =
+            ((self.columns[Section::StringOffset as usize].len() / 4).saturating_sub(1)) as u32;
         let prop_count = (self.columns[Section::Prop as usize].len() / 8) as u32;
         let value_count = (self.columns[Section::ValueIndex as usize].len() / 4) as u32;
         let string_bytes = self.columns[Section::String as usize].len() as u32;
@@ -1057,7 +1086,6 @@ impl BufferWriter {
         out
     }
 }
-
 
 /// Interned paths over one buffer: equal paths compare as equal `u32` ids,
 /// the way the diff compares child paths. Ids are valid for this table only.
@@ -1125,7 +1153,9 @@ impl PathTable {
 
         for &index in chain.iter().rev() {
             let segment = match buffer.parent(index)? {
-                Some(parent) => self.segment(buffer, parent, index, self.positions[index as usize])?,
+                Some(parent) => {
+                    self.segment(buffer, parent, index, self.positions[index as usize])?
+                }
                 None => self.root_segment(buffer, index)?,
             };
 
@@ -1551,10 +1581,19 @@ mod tests {
         assert_eq!(buffer.value(yes).unwrap(), Value::Bool(true));
         assert_eq!(buffer.value(no).unwrap(), Value::Bool(false));
         assert_eq!(buffer.value(number).unwrap(), Value::Number(-0.5));
-        assert_eq!(buffer.value(array).unwrap(), Value::Array { start: first, len: 2 });
+        assert_eq!(
+            buffer.value(array).unwrap(),
+            Value::Array {
+                start: first,
+                len: 2
+            }
+        );
         assert_eq!(buffer.value(first + 1).unwrap(), Value::Number(2.0));
         assert_eq!(buffer.value(second).unwrap(), Value::Number(2.0));
-        assert_eq!(buffer.value(object).unwrap(), Value::Object { start: 0, count: 0 });
+        assert_eq!(
+            buffer.value(object).unwrap(),
+            Value::Object { start: 0, count: 0 }
+        );
         assert_eq!(buffer.value(99), Err(BufferError::BadValue));
     }
 
@@ -1604,14 +1643,22 @@ mod tests {
         let valid = tree_writer().finish();
 
         assert!(TreeBuffer::parse(&valid).is_ok());
-        assert_eq!(corrupted(&valid, |bytes| bytes[0] = b'X'), Err(BufferError::BadMagic));
-        assert_eq!(corrupted(&valid, |bytes| bytes[4] = 9), Err(BufferError::BadVersion));
         assert_eq!(
-            corrupted(&valid, |bytes| bytes[56..60].copy_from_slice(&u32::MAX.to_le_bytes())),
+            corrupted(&valid, |bytes| bytes[0] = b'X'),
+            Err(BufferError::BadMagic)
+        );
+        assert_eq!(
+            corrupted(&valid, |bytes| bytes[4] = 9),
+            Err(BufferError::BadVersion)
+        );
+        assert_eq!(
+            corrupted(&valid, |bytes| bytes[56..60]
+                .copy_from_slice(&u32::MAX.to_le_bytes())),
             Err(BufferError::BadDirectory)
         );
         assert_eq!(
-            corrupted(&valid, |bytes| bytes[60..64].copy_from_slice(&u32::MAX.to_le_bytes())),
+            corrupted(&valid, |bytes| bytes[60..64]
+                .copy_from_slice(&u32::MAX.to_le_bytes())),
             Err(BufferError::TooShort)
         );
         assert_eq!(
@@ -1627,9 +1674,12 @@ mod tests {
             Err(BufferError::BadDirectory)
         );
 
-        let parent_offset =
-            u32::from_le_bytes([valid[directory + 24], valid[directory + 25], valid[directory + 26], valid[directory + 27]])
-                as usize;
+        let parent_offset = u32::from_le_bytes([
+            valid[directory + 24],
+            valid[directory + 25],
+            valid[directory + 26],
+            valid[directory + 27],
+        ]) as usize;
 
         assert_eq!(
             corrupted(&valid, |bytes| bytes[parent_offset + 4..parent_offset + 8]
@@ -1644,9 +1694,11 @@ mod tests {
 
         writer.begin_node(1, 0, ROOT, MAX_DEPTH + 1);
 
-        assert_eq!(TreeBuffer::parse(&writer.finish()).err(), Some(BufferError::BadDepth));
+        assert_eq!(
+            TreeBuffer::parse(&writer.finish()).err(),
+            Some(BufferError::BadDepth)
+        );
     }
-
 
     fn sample_tree() -> serde_json::Value {
         serde_json::json!([
@@ -1752,7 +1804,6 @@ mod tests {
         assert_eq!(buffer.string(props[0].0).unwrap(), b"key");
     }
 
-
     #[test]
     fn paths_follow_key_then_item_key_then_slot_then_index() {
         let mut writer = Writer::new();
@@ -1789,7 +1840,10 @@ mod tests {
         };
 
         assert_eq!(path_of(&mut paths, root), "/root");
-        assert_eq!(buffer.item_keys(root).unwrap().collect::<Vec<_>>(), vec![item_a, item_b]);
+        assert_eq!(
+            buffer.item_keys(root).unwrap().collect::<Vec<_>>(),
+            vec![item_a, item_b]
+        );
         assert_eq!(path_of(&mut paths, first), "/root/a");
         assert_eq!(path_of(&mut paths, second), "/root/b");
         assert_eq!(path_of(&mut paths, third), "/root/child");
@@ -1798,50 +1852,44 @@ mod tests {
         assert_eq!(path_of(&mut paths, root), "/root");
     }
 
-
     #[test]
     fn the_js_writer_layout_parses() {
-    const FIXTURE: &[u8] = &[
-        78, 70, 66, 49, 1, 0, 1, 0, 3, 0, 0, 0, 2, 0, 0, 0, 2, 0, 0, 0,
-        3, 0, 0, 0, 3, 0, 0, 0, 7, 0, 0, 0, 25, 0, 0, 0, 0, 0, 0, 0,
-        1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 40, 1, 0, 0,
-        120, 2, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0,
-        255, 255, 255, 255, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-        1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0,
-        1, 0, 0, 0, 2, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0,
-        1, 0, 0, 0, 3, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 5, 0, 0, 0,
-        10, 0, 0, 0, 5, 2, 0, 0, 0, 5, 4, 0, 0, 0, 5, 5, 0, 0, 0, 0,
-        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 6,
-        0, 0, 0, 2, 0, 0, 0, 4, 0, 0, 0, 0, 0, 0, 0, 6, 0, 0, 0, 9,
-        0, 0, 0, 13, 0, 0, 0, 17, 0, 0, 0, 18, 0, 0, 0, 20, 0, 0, 0, 25,
-        0, 0, 0, 99, 111, 108, 117, 109, 110, 107, 101, 121, 114, 111, 111, 116, 116, 101, 120, 116,
-        116, 104, 105, 99, 108, 105, 99, 107, 0, 0, 0, 0, 0, 0, 0, 0, 64, 0, 0, 0,
-        8, 0, 0, 0, 8, 0, 0, 0, 72, 0, 0, 0, 8, 0, 0, 0, 8, 0, 0, 0,
-        80, 0, 0, 0, 8, 0, 0, 0, 8, 0, 0, 0, 88, 0, 0, 0, 4, 0, 0, 0,
-        4, 0, 0, 0, 92, 0, 0, 0, 8, 0, 0, 0, 8, 0, 0, 0, 100, 0, 0, 0,
-        8, 0, 0, 0, 8, 0, 0, 0, 108, 0, 0, 0, 4, 0, 0, 0, 4, 0, 0, 0,
-        112, 0, 0, 0, 8, 0, 0, 0, 8, 0, 0, 0, 120, 0, 0, 0, 8, 0, 0, 0,
-        8, 0, 0, 0, 128, 0, 0, 0, 24, 0, 0, 0, 24, 0, 0, 0, 152, 0, 0, 0,
-        12, 0, 0, 0, 12, 0, 0, 0, 164, 0, 0, 0, 15, 0, 0, 0, 15, 0, 0, 0,
-        179, 0, 0, 0, 8, 0, 0, 0, 8, 0, 0, 0, 187, 0, 0, 0, 4, 0, 0, 0,
-        4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 191, 0, 0, 0,
-        8, 0, 0, 0, 8, 0, 0, 0, 199, 0, 0, 0, 8, 0, 0, 0, 8, 0, 0, 0,
-        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 207, 0, 0, 0, 8, 0, 0, 0,
-        8, 0, 0, 0, 215, 0, 0, 0, 4, 0, 0, 0, 4, 0, 0, 0, 219, 0, 0, 0,
-        4, 0, 0, 0, 4, 0, 0, 0, 223, 0, 0, 0, 8, 0, 0, 0, 8, 0, 0, 0,
-        231, 0, 0, 0, 32, 0, 0, 0, 32, 0, 0, 0, 7, 1, 0, 0, 25, 0, 0, 0,
-        25, 0, 0, 0, 32, 1, 0, 0, 8, 0, 0, 0, 8, 0, 0, 0, 0, 0, 0, 0,
-        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    ];
+        const FIXTURE: &[u8] = &[
+            78, 70, 66, 49, 1, 0, 1, 0, 3, 0, 0, 0, 2, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0, 3, 0, 0, 0,
+            7, 0, 0, 0, 25, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            40, 1, 0, 0, 120, 2, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 255, 255,
+            255, 255, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0,
+            0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0,
+            0, 1, 0, 0, 0, 3, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 5, 0, 0, 0, 10, 0, 0, 0, 5, 2, 0, 0,
+            0, 5, 4, 0, 0, 0, 5, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 6, 0, 0, 0, 2, 0, 0,
+            0, 4, 0, 0, 0, 0, 0, 0, 0, 6, 0, 0, 0, 9, 0, 0, 0, 13, 0, 0, 0, 17, 0, 0, 0, 18, 0, 0,
+            0, 20, 0, 0, 0, 25, 0, 0, 0, 99, 111, 108, 117, 109, 110, 107, 101, 121, 114, 111, 111,
+            116, 116, 101, 120, 116, 116, 104, 105, 99, 108, 105, 99, 107, 0, 0, 0, 0, 0, 0, 0, 0,
+            64, 0, 0, 0, 8, 0, 0, 0, 8, 0, 0, 0, 72, 0, 0, 0, 8, 0, 0, 0, 8, 0, 0, 0, 80, 0, 0, 0,
+            8, 0, 0, 0, 8, 0, 0, 0, 88, 0, 0, 0, 4, 0, 0, 0, 4, 0, 0, 0, 92, 0, 0, 0, 8, 0, 0, 0,
+            8, 0, 0, 0, 100, 0, 0, 0, 8, 0, 0, 0, 8, 0, 0, 0, 108, 0, 0, 0, 4, 0, 0, 0, 4, 0, 0, 0,
+            112, 0, 0, 0, 8, 0, 0, 0, 8, 0, 0, 0, 120, 0, 0, 0, 8, 0, 0, 0, 8, 0, 0, 0, 128, 0, 0,
+            0, 24, 0, 0, 0, 24, 0, 0, 0, 152, 0, 0, 0, 12, 0, 0, 0, 12, 0, 0, 0, 164, 0, 0, 0, 15,
+            0, 0, 0, 15, 0, 0, 0, 179, 0, 0, 0, 8, 0, 0, 0, 8, 0, 0, 0, 187, 0, 0, 0, 4, 0, 0, 0,
+            4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 191, 0, 0, 0, 8, 0, 0, 0, 8, 0, 0, 0,
+            199, 0, 0, 0, 8, 0, 0, 0, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 207, 0, 0, 0,
+            8, 0, 0, 0, 8, 0, 0, 0, 215, 0, 0, 0, 4, 0, 0, 0, 4, 0, 0, 0, 219, 0, 0, 0, 4, 0, 0, 0,
+            4, 0, 0, 0, 223, 0, 0, 0, 8, 0, 0, 0, 8, 0, 0, 0, 231, 0, 0, 0, 32, 0, 0, 0, 32, 0, 0,
+            0, 7, 1, 0, 0, 25, 0, 0, 0, 25, 0, 0, 0, 32, 1, 0, 0, 8, 0, 0, 0, 8, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0,
+        ];
 
         let buffer = TreeBuffer::parse(FIXTURE).expect("parses");
 
         assert_eq!(buffer.generation(), 3);
         assert_eq!(buffer.node_count(), 2);
         assert_eq!(buffer.id(0).unwrap(), 1);
-        assert_eq!(buffer.string(buffer.type_id(0).unwrap()).unwrap(), b"column");
+        assert_eq!(
+            buffer.string(buffer.type_id(0).unwrap()).unwrap(),
+            b"column"
+        );
         assert_eq!(buffer.string(buffer.type_id(1).unwrap()).unwrap(), b"text");
 
         let children: Vec<u32> = buffer.children(0).unwrap().collect();
@@ -1863,7 +1911,6 @@ mod tests {
 
         assert_eq!(buffer.string(text).unwrap(), b"hi");
     }
-
 
     #[test]
     fn item_keys_are_lifted_from_props() {
@@ -1920,4 +1967,3 @@ mod tests {
         }
     }
 }
-

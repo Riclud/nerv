@@ -10,7 +10,11 @@ pub fn format_number(number: f64) -> String {
     }
 
     if number.is_infinite() {
-        return String::from(if number > 0.0 { "Infinity" } else { "-Infinity" });
+        return String::from(if number > 0.0 {
+            "Infinity"
+        } else {
+            "-Infinity"
+        });
     }
 
     let abs = number.abs();

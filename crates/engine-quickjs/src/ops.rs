@@ -183,7 +183,10 @@ fn call_sync<'js>(ctx: Ctx<'js>, args: Rest<Value<'js>>) -> Result<Value<'js>> {
         };
         let mut raw = args.into_iter();
 
-        let Some(label) = raw.next().and_then(|label| label.as_string().and_then(|text| text.to_string().ok())) else {
+        let Some(label) = raw
+            .next()
+            .and_then(|label| label.as_string().and_then(|text| text.to_string().ok()))
+        else {
             return Err(Exception::throw_type(&ctx, message));
         };
 

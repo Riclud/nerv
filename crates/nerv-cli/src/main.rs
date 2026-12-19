@@ -17,7 +17,9 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
 
     match args.as_slice() {
-        [command, file, rest @ ..] if command == "run" && rest.iter().any(|arg| arg == "--compile-only") => {
+        [command, file, rest @ ..]
+            if command == "run" && rest.iter().any(|arg| arg == "--compile-only") =>
+        {
             compile_only(Path::new(file), rest)
         }
         [command, file, script_args @ ..] if command == "run" => {
@@ -61,7 +63,10 @@ fn compile_only(file: &Path, args: &[String]) -> ExitCode {
         Err(error) => return fail(&error),
     };
 
-    let target = out.join(nerv_runtime::bytecode_file_name(&nerv_runtime::stable_name(&name), &code));
+    let target = out.join(nerv_runtime::bytecode_file_name(
+        &nerv_runtime::stable_name(&name),
+        &code,
+    ));
 
     if let Err(error) = write_atomically(&target, &bytecode) {
         return fail(&format!("cannot write {}: {error}", target.display()));

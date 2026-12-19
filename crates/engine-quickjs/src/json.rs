@@ -30,8 +30,13 @@ pub fn push_json_bytes(bytes: &[u8], out: &mut String) {
 
                 let rest = &bytes[index..];
 
-                if rest.len() >= 3 && rest[0] == 0xED && (0xA0..=0xBF).contains(&rest[1]) && (0x80..=0xBF).contains(&rest[2]) {
-                    let code = 0xD000 | ((u32::from(rest[1]) & 0x3F) << 6) | (u32::from(rest[2]) & 0x3F);
+                if rest.len() >= 3
+                    && rest[0] == 0xED
+                    && (0xA0..=0xBF).contains(&rest[1])
+                    && (0x80..=0xBF).contains(&rest[2])
+                {
+                    let code =
+                        0xD000 | ((u32::from(rest[1]) & 0x3F) << 6) | (u32::from(rest[2]) & 0x3F);
 
                     out.push_str(&format!("\\u{code:04x}"));
                     index += 3;
@@ -93,10 +98,7 @@ mod tests {
 
     #[test]
     fn text_around_it_stays() {
-        assert_eq!(
-            json_bytes(b"a\"\n\xED\xA0\x80b"),
-            "\"a\\\"\\n\\ud800b\""
-        );
+        assert_eq!(json_bytes(b"a\"\n\xED\xA0\x80b"), "\"a\\\"\\n\\ud800b\"");
     }
 
     #[test]

@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
 
-use serde_json::{json, Map, Value as Json};
+use serde_json::{Map, Value as Json, json};
 
 use crate::render::shallow_of;
 use crate::tree_buffer::{BufferError, PathTable, TreeBuffer, Value};
@@ -63,7 +63,10 @@ pub fn remember(label: &str, data: &[u8]) -> Result<(), BufferError> {
 }
 
 pub fn forget(label: &str) {
-    MIRRORS.lock().expect("the mirror registry locks").remove(label);
+    MIRRORS
+        .lock()
+        .expect("the mirror registry locks")
+        .remove(label);
 }
 
 pub fn diff_cached(label: &str, data: &[u8]) -> Result<Option<String>, BufferError> {
@@ -219,7 +222,10 @@ fn child_paths(paths: &NodePaths, children: &[u32]) -> Option<HashMap<Vec<u8>, u
     let mut by_path = HashMap::with_capacity(children.len());
 
     for (index, child) in children.iter().enumerate() {
-        if by_path.insert(paths.bytes(*child).to_vec(), index).is_some() {
+        if by_path
+            .insert(paths.bytes(*child).to_vec(), index)
+            .is_some()
+        {
             return None;
         }
     }
@@ -314,7 +320,10 @@ fn keyed_child_ops(
         }));
     }
 
-    Some(ChildOps { patches: ops, before: before_at })
+    Some(ChildOps {
+        patches: ops,
+        before: before_at,
+    })
 }
 
 fn same_child_paths(
@@ -334,14 +343,15 @@ fn same_child_paths(
             .all(|(x, y)| previous_paths.bytes(*x) == next_paths.bytes(*y))
 }
 
-fn same_events(
-    previous: &TreeBuffer<'_>,
-    before: u32,
-    next: &TreeBuffer<'_>,
-    after: u32,
-) -> bool {
-    let a: Vec<u32> = previous.events(before).map(Iterator::collect).unwrap_or_default();
-    let b: Vec<u32> = next.events(after).map(Iterator::collect).unwrap_or_default();
+fn same_events(previous: &TreeBuffer<'_>, before: u32, next: &TreeBuffer<'_>, after: u32) -> bool {
+    let a: Vec<u32> = previous
+        .events(before)
+        .map(Iterator::collect)
+        .unwrap_or_default();
+    let b: Vec<u32> = next
+        .events(after)
+        .map(Iterator::collect)
+        .unwrap_or_default();
 
     if a.len() != b.len() {
         return false;
@@ -371,8 +381,12 @@ fn same_own_props(
         return false;
     }
 
-    let Ok(a) = previous.props(before) else { return false };
-    let Ok(b) = next.props(after) else { return false };
+    let Ok(a) = previous.props(before) else {
+        return false;
+    };
+    let Ok(b) = next.props(after) else {
+        return false;
+    };
     let a: Vec<(u32, u32)> = a.collect();
     let b: Vec<(u32, u32)> = b.collect();
 
@@ -421,11 +435,23 @@ fn value_same(
             (a.is_nan() && b.is_nan()) || a.to_bits() == b.to_bits()
         }
         (Value::String(a), Value::String(b)) => string_same(previous, a, next, b),
-        (Value::Array { start: a, len }, Value::Array { start: b, len: other }) => {
+        (
+            Value::Array { start: a, len },
+            Value::Array {
+                start: b,
+                len: other,
+            },
+        ) => {
             len == other
                 && (0..len).all(|offset| value_same(previous, a + offset, next, b + offset))
         }
-        (Value::Object { start: a, count }, Value::Object { start: b, count: other }) => {
+        (
+            Value::Object { start: a, count },
+            Value::Object {
+                start: b,
+                count: other,
+            },
+        ) => {
             count == other
                 && (0..count).all(|offset| {
                     let (Ok((key, value)), Ok((other_key, other_value))) =
@@ -461,12 +487,12 @@ fn json_props_same(
     b: &[(u32, u32)],
     depth: usize,
 ) -> bool {
-    let mut a = a.iter().filter(|(_, value)| {
-        !matches!(previous.value(*value), Ok(value) if json_dropped(value))
-    });
-    let mut b = b.iter().filter(|(_, value)| {
-        !matches!(next.value(*value), Ok(value) if json_dropped(value))
-    });
+    let mut a = a
+        .iter()
+        .filter(|(_, value)| !matches!(previous.value(*value), Ok(value) if json_dropped(value)));
+    let mut b = b
+        .iter()
+        .filter(|(_, value)| !matches!(next.value(*value), Ok(value) if json_dropped(value)));
 
     loop {
         match (a.next(), b.next()) {
@@ -506,13 +532,25 @@ fn json_value_same(
         (Value::Bool(a), Value::Bool(b)) => a == b,
         (Value::Number(a), Value::Number(b)) => a == b,
         (Value::String(a), Value::String(b)) => string_same(previous, a, next, b),
-        (Value::Array { start: a, len }, Value::Array { start: b, len: other }) => {
+        (
+            Value::Array { start: a, len },
+            Value::Array {
+                start: b,
+                len: other,
+            },
+        ) => {
             len == other
                 && (0..len).all(|offset| {
                     json_value_same(previous, a + offset, next, b + offset, depth + 1)
                 })
         }
-        (Value::Object { start: a, count }, Value::Object { start: b, count: other }) => {
+        (
+            Value::Object { start: a, count },
+            Value::Object {
+                start: b,
+                count: other,
+            },
+        ) => {
             let a: Vec<(u32, u32)> = (0..count)
                 .filter_map(|offset| previous.prop(a + offset).ok())
                 .collect();
@@ -565,20 +603,26 @@ fn value_json(buffer: &TreeBuffer<'_>, index: u32) -> Json {
         Ok(Value::Bool(flag)) => Json::Bool(flag),
         Ok(Value::Number(number)) => number_json(number),
         Ok(Value::String(id)) => string_json(buffer, id),
-        Ok(Value::Array { start, len }) => {
-            Json::Array((start..start + len).map(|index| value_json(buffer, index)).collect())
-        }
+        Ok(Value::Array { start, len }) => Json::Array(
+            (start..start + len)
+                .map(|index| value_json(buffer, index))
+                .collect(),
+        ),
         Ok(Value::Object { start, count }) => {
             let mut map = Map::new();
 
             for index in start..start + count {
-                let Ok((key, value)) = buffer.prop(index) else { continue };
+                let Ok((key, value)) = buffer.prop(index) else {
+                    continue;
+                };
 
                 if matches!(buffer.value(value), Ok(value) if json_dropped(value)) {
                     continue;
                 }
 
-                let Ok(key) = buffer.string(key) else { continue };
+                let Ok(key) = buffer.string(key) else {
+                    continue;
+                };
 
                 map.insert(
                     String::from_utf8_lossy(key).into_owned(),
@@ -601,7 +645,9 @@ fn props_json(buffer: &TreeBuffer<'_>, node: u32) -> Json {
                 continue;
             }
 
-            let Ok(key) = buffer.string(key) else { continue };
+            let Ok(key) = buffer.string(key) else {
+                continue;
+            };
 
             map.insert(
                 String::from_utf8_lossy(key).into_owned(),
@@ -632,16 +678,29 @@ fn node_json(buffer: &TreeBuffer<'_>, node: u32, paths: &NodePaths) -> Json {
     if !children.is_empty() {
         map.insert(
             "children".to_string(),
-            Json::Array(children.iter().map(|child| node_json(buffer, *child, paths)).collect()),
+            Json::Array(
+                children
+                    .iter()
+                    .map(|child| node_json(buffer, *child, paths))
+                    .collect(),
+            ),
         );
     }
 
-    let events: Vec<u32> = buffer.events(node).map(Iterator::collect).unwrap_or_default();
+    let events: Vec<u32> = buffer
+        .events(node)
+        .map(Iterator::collect)
+        .unwrap_or_default();
 
     if !events.is_empty() {
         map.insert(
             "events".to_string(),
-            Json::Array(events.iter().map(|event| string_json(buffer, *event)).collect()),
+            Json::Array(
+                events
+                    .iter()
+                    .map(|event| string_json(buffer, *event))
+                    .collect(),
+            ),
         );
     }
 
@@ -934,8 +993,7 @@ mod tests {
                 if !children.is_empty() {
                     let index = rng.pick(children.len());
 
-                    children[index]["type"] =
-                        json!(if rng.chance(50) { "button" } else { "text" });
+                    children[index]["type"] = json!(if rng.chance(50) { "button" } else { "text" });
                 }
             }
             _ => {
@@ -949,7 +1007,10 @@ mod tests {
         }
 
         if children.is_empty() {
-            next[0].as_object_mut().expect("root is an object").remove("children");
+            next[0]
+                .as_object_mut()
+                .expect("root is an object")
+                .remove("children");
         } else {
             next[0]["children"] = Json::Array(children);
         }

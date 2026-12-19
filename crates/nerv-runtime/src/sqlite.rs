@@ -523,11 +523,15 @@ mod tests {
             Params::Positional(vec![Value::Text("a".into())]),
             Params::Positional(vec![Value::Text("b".into())]),
         ];
-        let result = db.run_many("INSERT INTO t (name) VALUES (?)", &rows).unwrap();
+        let result = db
+            .run_many("INSERT INTO t (name) VALUES (?)", &rows)
+            .unwrap();
 
         assert_eq!(result.changes, 2);
 
-        let count = db.query("SELECT count(*) FROM t", &Params::None, None).unwrap();
+        let count = db
+            .query("SELECT count(*) FROM t", &Params::None, None)
+            .unwrap();
 
         assert_eq!(count.rows[0][0], Value::Integer(2));
     }
@@ -544,11 +548,15 @@ mod tests {
         ];
 
         assert_eq!(
-            db.run_many("INSERT INTO t VALUES (?)", &rows).unwrap_err().code,
+            db.run_many("INSERT INTO t VALUES (?)", &rows)
+                .unwrap_err()
+                .code,
             "SQLITE_CONSTRAINT"
         );
 
-        let count = db.query("SELECT count(*) FROM t", &Params::None, None).unwrap();
+        let count = db
+            .query("SELECT count(*) FROM t", &Params::None, None)
+            .unwrap();
 
         assert_eq!(count.rows[0][0], Value::Integer(0));
     }

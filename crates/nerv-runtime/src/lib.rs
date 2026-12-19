@@ -16,8 +16,8 @@ mod signals;
 mod sqlite;
 mod sys_info;
 mod tsconfig;
-mod ui;
 mod typescript;
+mod ui;
 mod urls;
 mod watch;
 mod worker;
@@ -27,7 +27,7 @@ use std::fmt;
 use nerv_engine::{Engine, ScriptError, Stop};
 
 pub use event_loop::EventLoop;
-pub use modules::{bytecode_file_name, stable_name, FileModules};
+pub use modules::{FileModules, bytecode_file_name, stable_name};
 pub use ops::{Host, TestProgress};
 pub use worker::{Envelope, Launcher, Link};
 

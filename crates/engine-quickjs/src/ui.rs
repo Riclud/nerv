@@ -6,8 +6,8 @@
 
 use rquickjs::{Ctx, Value};
 
-use crate::json::{json_bytes, push_json_bytes, wtf8};
 use crate::jsnum::format_number;
+use crate::json::{json_bytes, push_json_bytes, wtf8};
 
 const MAX_DEPTH: usize = 64;
 
@@ -86,7 +86,11 @@ fn view<'js>(names: &Names<'js>, value: &Value<'js>) -> NodeView<'js> {
 }
 
 fn children_of<'js>(view: &NodeView<'js>) -> Vec<Value<'js>> {
-    let Some(children) = view.children.as_ref().and_then(|children| children.as_array()) else {
+    let Some(children) = view
+        .children
+        .as_ref()
+        .and_then(|children| children.as_array())
+    else {
         return Vec::new();
     };
 
@@ -119,7 +123,9 @@ fn json_same<'js>(left: &Value<'js>, right: &Value<'js>, depth: usize) -> bool {
             || value.is_null()
             || value.is_function()
             || value.is_symbol()
-            || value.as_number().is_some_and(|n| n.is_nan() || n.is_infinite())
+            || value
+                .as_number()
+                .is_some_and(|n| n.is_nan() || n.is_infinite())
     };
 
     if nullish(left) || nullish(right) {
@@ -127,15 +133,30 @@ fn json_same<'js>(left: &Value<'js>, right: &Value<'js>, depth: usize) -> bool {
     }
 
     if let (Some(a), Some(b)) = (left.as_array(), right.as_array()) {
-        let a: Vec<Value> = a.iter::<Value>().collect::<Result<Vec<_>, _>>().unwrap_or_default();
-        let b: Vec<Value> = b.iter::<Value>().collect::<Result<Vec<_>, _>>().unwrap_or_default();
+        let a: Vec<Value> = a
+            .iter::<Value>()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap_or_default();
+        let b: Vec<Value> = b
+            .iter::<Value>()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap_or_default();
 
-        return a.len() == b.len() && a.iter().zip(b.iter()).all(|(x, y)| json_same(x, y, depth + 1));
+        return a.len() == b.len()
+            && a.iter()
+                .zip(b.iter())
+                .all(|(x, y)| json_same(x, y, depth + 1));
     }
 
     if let (Some(a), Some(b)) = (left.as_object(), right.as_object()) {
-        let a: Vec<(Value, Value)> = a.props::<Value, Value>().collect::<Result<Vec<_>, _>>().unwrap_or_default();
-        let b: Vec<(Value, Value)> = b.props::<Value, Value>().collect::<Result<Vec<_>, _>>().unwrap_or_default();
+        let a: Vec<(Value, Value)> = a
+            .props::<Value, Value>()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap_or_default();
+        let b: Vec<(Value, Value)> = b
+            .props::<Value, Value>()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap_or_default();
 
         return props_json_same(&a, &b, depth + 1);
     }
@@ -151,7 +172,8 @@ fn props_json_same<'js>(
     b: &[(Value<'js>, Value<'js>)],
     depth: usize,
 ) -> bool {
-    let dropped = |value: &Value<'_>| value.is_undefined() || value.is_function() || value.is_symbol();
+    let dropped =
+        |value: &Value<'_>| value.is_undefined() || value.is_function() || value.is_symbol();
 
     let mut a = a.iter().filter(|(_, v)| !dropped(v));
     let mut b = b.iter().filter(|(_, v)| !dropped(v));
@@ -173,15 +195,20 @@ fn props_json_same<'js>(
 /// missing list equals an empty one.
 fn same_events<'js>(a: Option<&Value<'js>>, b: Option<&Value<'js>>) -> bool {
     let list = |value: &Value<'js>| {
-        value
-            .as_array()
-            .map(|array| array.iter::<Value<'js>>().collect::<Result<Vec<Value<'js>>, _>>().unwrap_or_default())
+        value.as_array().map(|array| {
+            array
+                .iter::<Value<'js>>()
+                .collect::<Result<Vec<Value<'js>>, _>>()
+                .unwrap_or_default()
+        })
     };
 
     match (a.and_then(list), b.and_then(list)) {
         (None, None) => true,
         (Some(a), None) | (None, Some(a)) => a.is_empty(),
-        (Some(a), Some(b)) => a.len() == b.len() && a.iter().zip(b.iter()).all(|(x, y)| x.strict_eq(y)),
+        (Some(a), Some(b)) => {
+            a.len() == b.len() && a.iter().zip(b.iter()).all(|(x, y)| x.strict_eq(y))
+        }
     }
 }
 
@@ -201,8 +228,10 @@ fn same_own_props<'js>(previous: &NodeView<'js>, next: &NodeView<'js>) -> bool {
     let (a, b) = (&previous.props, &next.props);
 
     if a.len() == b.len()
-        && a.iter()
-            .all(|(key, value)| b.iter().any(|(k2, v2)| key.strict_eq(k2) && is_same(value, v2)))
+        && a.iter().all(|(key, value)| {
+            b.iter()
+                .any(|(k2, v2)| key.strict_eq(k2) && is_same(value, v2))
+        })
     {
         return true;
     }
@@ -218,11 +247,13 @@ fn same_child_paths<'js>(previous: &NodeView<'js>, next: &NodeView<'js>) -> bool
     }
 
     // As the paths are values, they compare without becoming strings.
-    a.iter().zip(b.iter()).all(|(x, y)| match (path_value(x), path_value(y)) {
-        (Some(px), Some(py)) => px.strict_eq(&py),
-        (None, None) => true,
-        _ => false,
-    })
+    a.iter()
+        .zip(b.iter())
+        .all(|(x, y)| match (path_value(x), path_value(y)) {
+            (Some(px), Some(py)) => px.strict_eq(&py),
+            (None, None) => true,
+            _ => false,
+        })
 }
 
 fn path_value<'js>(value: &Value<'js>) -> Option<Value<'js>> {
@@ -252,7 +283,10 @@ fn children_by_path<'js>(children: &[Value<'js>]) -> Option<Vec<(Vec<u8>, usize)
     for (index, child) in children.iter().enumerate() {
         let path = path_of(child);
 
-        if by_path.iter().any(|(seen, _): &(Vec<u8>, usize)| seen.as_slice() == path.as_slice()) {
+        if by_path
+            .iter()
+            .any(|(seen, _): &(Vec<u8>, usize)| seen.as_slice() == path.as_slice())
+        {
             return None;
         }
 
@@ -301,7 +335,13 @@ fn keyed_child_ops<'js>(
         if in_after(&path) {
             order.push(path);
         } else {
-            push(ops, &format!("{{\"op\":\"remove\",\"path\":{},\"node\":{{}}}}", json_bytes(&path)));
+            push(
+                ops,
+                &format!(
+                    "{{\"op\":\"remove\",\"path\":{},\"node\":{{}}}}",
+                    json_bytes(&path)
+                ),
+            );
             ops += 1;
         }
     }
@@ -321,7 +361,10 @@ fn keyed_child_ops<'js>(
             return None;
         }
 
-        if !before.iter().any(|(seen, _)| seen.as_slice() == path.as_slice()) {
+        if !before
+            .iter()
+            .any(|(seen, _)| seen.as_slice() == path.as_slice())
+        {
             order.insert(index.min(order.len()), path.clone());
 
             let mut piece = format!(
@@ -340,7 +383,11 @@ fn keyed_child_ops<'js>(
 
         // As `order.indexOf(path, index)`: not found reads as the last slot,
         // and `order` is thrown away after the loop, as in the SDK.
-        let found = order.get(index..).unwrap_or(&[]).iter().position(|seen| seen == &path);
+        let found = order
+            .get(index..)
+            .unwrap_or(&[])
+            .iter()
+            .position(|seen| seen == &path);
         let at = found.map_or(order.len().saturating_sub(1), |found| index + found);
 
         if at < order.len() {
@@ -486,7 +533,10 @@ fn diff_node<'js>(
         }
 
         *first = false;
-        text.push_str(&format!("{{\"path\":{},\"node\":", json_bytes(&path_of(next_value))));
+        text.push_str(&format!(
+            "{{\"path\":{},\"node\":",
+            json_bytes(&path_of(next_value))
+        ));
         node_json(next_value, depth, text);
         text.push('}');
 
@@ -499,7 +549,10 @@ fn diff_node<'js>(
         }
 
         *first = false;
-        text.push_str(&format!("{{\"path\":{},\"node\":{{", json_bytes(&path_of(next_value))));
+        text.push_str(&format!(
+            "{{\"path\":{},\"node\":{{",
+            json_bytes(&path_of(next_value))
+        ));
 
         if let Some(object) = next_value.as_object() {
             let mut entry_first = true;
@@ -543,7 +596,11 @@ fn diff_node<'js>(
     for (index, child) in next_children.iter().enumerate() {
         let path = path_of(child);
         let at = match &edits {
-            Some(edits) => edits.before.iter().find(|(seen, _)| *seen == path).map(|(_, at)| *at),
+            Some(edits) => edits
+                .before
+                .iter()
+                .find(|(seen, _)| *seen == path)
+                .map(|(_, at)| *at),
             None => Some(index),
         };
 
@@ -567,8 +624,14 @@ pub fn diff_raw<'js>(ctx: &Ctx<'js>, previous: &Value<'js>, next: &Value<'js>) -
     let previous = previous.as_array()?;
     let next = next.as_array()?;
 
-    let previous: Vec<Value<'js>> = previous.iter::<Value<'js>>().collect::<Result<Vec<_>, _>>().ok()?;
-    let next: Vec<Value<'js>> = next.iter::<Value<'js>>().collect::<Result<Vec<_>, _>>().ok()?;
+    let previous: Vec<Value<'js>> = previous
+        .iter::<Value<'js>>()
+        .collect::<Result<Vec<_>, _>>()
+        .ok()?;
+    let next: Vec<Value<'js>> = next
+        .iter::<Value<'js>>()
+        .collect::<Result<Vec<_>, _>>()
+        .ok()?;
 
     if previous.len() != next.len() {
         return None;
@@ -586,7 +649,15 @@ pub fn diff_raw<'js>(ctx: &Ctx<'js>, previous: &Value<'js>, next: &Value<'js>) -
         let before = view(&names, before_value);
         let after = view(&names, after_value);
 
-        diff_node(&names, &before, &after, after_value, &mut text, &mut first, 0);
+        diff_node(
+            &names,
+            &before,
+            &after,
+            after_value,
+            &mut text,
+            &mut first,
+            0,
+        );
     }
 
     text.push(']');

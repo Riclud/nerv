@@ -6,12 +6,12 @@
 
 use std::sync::{LazyLock, Mutex};
 
-use rquickjs::{function::This, Ctx, Value};
-use serde_json::{json, Value as Json};
+use rquickjs::{Ctx, Value, function::This};
+use serde_json::{Value as Json, json};
 use std::collections::HashMap;
 
-use crate::json::{push_json_bytes, wtf8};
 use crate::jsnum::format_number;
+use crate::json::{push_json_bytes, wtf8};
 use crate::tree_buffer::BufferWriter;
 use crate::tree_diff;
 /// Bounded by the parse of the walk's own text: serde_json stops at 128
@@ -51,7 +51,11 @@ fn child_segment(
         if let Some(keys) = item_keys {
             let fallback = index.to_string();
 
-            return segment(keys.get(index).map(Vec::as_slice).unwrap_or(fallback.as_bytes()));
+            return segment(
+                keys.get(index)
+                    .map(Vec::as_slice)
+                    .unwrap_or(fallback.as_bytes()),
+            );
         }
     }
 
@@ -144,8 +148,9 @@ impl<'js> RawEntries<'js> {
         let mut len: u64 = 0;
 
         // SAFETY: the string comes back owned by the caller and is freed below.
-        let ptr =
-            unsafe { rquickjs::qjs::JS_AtomToCStringLen(self.ctx.as_raw().as_ptr(), &mut len, entry.atom) };
+        let ptr = unsafe {
+            rquickjs::qjs::JS_AtomToCStringLen(self.ctx.as_raw().as_ptr(), &mut len, entry.atom)
+        };
 
         if ptr.is_null() {
             return None;
@@ -165,7 +170,11 @@ impl<'js> RawEntries<'js> {
 
         // SAFETY: the value is owned, from this context.
         let value = unsafe {
-            rquickjs::qjs::JS_GetProperty(self.ctx.as_raw().as_ptr(), self._node.as_raw(), entry.atom)
+            rquickjs::qjs::JS_GetProperty(
+                self.ctx.as_raw().as_ptr(),
+                self._node.as_raw(),
+                entry.atom,
+            )
         };
 
         if value.tag == i64::from(rquickjs::qjs::JS_TAG_EXCEPTION) {
@@ -259,7 +268,13 @@ fn push_number(number: f64, out: &mut String) {
 }
 
 /// A value as `JSON.stringify` would write it, straight from the engine.
-fn value_raw<'js>(ctx: &Ctx<'js>, value: &Value<'js>, depth: usize, out: &mut String, fields: &Fields) {
+fn value_raw<'js>(
+    ctx: &Ctx<'js>,
+    value: &Value<'js>,
+    depth: usize,
+    out: &mut String,
+    fields: &Fields,
+) {
     if depth > MAX_DEPTH || dropped(value) || value.is_null() {
         out.push_str("null");
 
@@ -282,7 +297,12 @@ fn value_raw<'js>(ctx: &Ctx<'js>, value: &Value<'js>, depth: usize, out: &mut St
         // SAFETY: the C string is ours until freed; the bytes are UTF-8.
         let bytes = unsafe {
             let mut len: u64 = 0;
-            let ptr = rquickjs::qjs::JS_ToCStringLen2(ctx.as_raw().as_ptr(), &mut len, value.as_raw(), false);
+            let ptr = rquickjs::qjs::JS_ToCStringLen2(
+                ctx.as_raw().as_ptr(),
+                &mut len,
+                value.as_raw(),
+                false,
+            );
 
             if ptr.is_null() {
                 ctx.catch();
@@ -308,7 +328,9 @@ fn value_raw<'js>(ctx: &Ctx<'js>, value: &Value<'js>, depth: usize, out: &mut St
     // to it first, and writes what it answers.
     if let Some(object) = value.as_object() {
         // SAFETY: the atom lives for the whole render, and the value is owned.
-        let raw = unsafe { rquickjs::qjs::JS_GetProperty(ctx.as_raw().as_ptr(), object.as_raw(), fields.to_json) };
+        let raw = unsafe {
+            rquickjs::qjs::JS_GetProperty(ctx.as_raw().as_ptr(), object.as_raw(), fields.to_json)
+        };
 
         if raw.tag == i64::from(rquickjs::qjs::JS_TAG_EXCEPTION) {
             ctx.catch();
@@ -428,7 +450,8 @@ fn write_node<'js>(
     // property table and its atoms, which the arbitrary props still need.
     let field = |atom: rquickjs::qjs::JSAtom| -> Option<Value> {
         // SAFETY: the atom lives for the whole render, and the value is owned.
-        let value = unsafe { rquickjs::qjs::JS_GetProperty(ctx.as_raw().as_ptr(), node.as_raw(), atom) };
+        let value =
+            unsafe { rquickjs::qjs::JS_GetProperty(ctx.as_raw().as_ptr(), node.as_raw(), atom) };
 
         if value.tag == i64::from(rquickjs::qjs::JS_TAG_EXCEPTION) {
             ctx.catch();
@@ -485,12 +508,18 @@ fn write_node<'js>(
     let mut props_first = true;
 
     if let Some(props_value) = field(fields.props) {
-        let Some(props) = RawEntries::of(ctx, &props_value) else { return None };
+        let Some(props) = RawEntries::of(ctx, &props_value) else {
+            return None;
+        };
 
         for prop in 0..props.len() {
-            let Some(bytes) = props.key(prop) else { continue };
+            let Some(bytes) = props.key(prop) else {
+                continue;
+            };
 
-            let Some(item) = props.value(prop) else { continue };
+            let Some(item) = props.value(prop) else {
+                continue;
+            };
 
             if bytes == F_KEY {
                 key = match item.as_string().and_then(wtf8) {
@@ -543,7 +572,10 @@ fn write_node<'js>(
     // A root takes its own key or the index; a node under a parent may also
     // take the parent's item keys or slots.
     let segment = match parent {
-        None => key.as_deref().map(segment).unwrap_or_else(|| index.to_string().into_bytes()),
+        None => key
+            .as_deref()
+            .map(segment)
+            .unwrap_or_else(|| index.to_string().into_bytes()),
         Some((parent_type, item_keys, slots)) => {
             child_segment(parent_type, item_keys, slots, key.as_deref(), index)
         }
@@ -558,7 +590,9 @@ fn write_node<'js>(
     push_json_bytes(&path, text);
 
     if let Some(children_value) = &children {
-        let Some(array) = children_value.as_array() else { return None };
+        let Some(array) = children_value.as_array() else {
+            return None;
+        };
 
         text.push_str(",\"children\":[");
 
@@ -575,14 +609,25 @@ fn write_node<'js>(
 
             let info = (type_text.as_slice(), item_keys.as_deref(), slots.as_deref());
 
-            write_node(ctx, &child, fields, &path, Some(info), index, depth + 1, text)?;
+            write_node(
+                ctx,
+                &child,
+                fields,
+                &path,
+                Some(info),
+                index,
+                depth + 1,
+                text,
+            )?;
         }
 
         text.push(']');
     }
 
     if let Some(events_value) = &events {
-        let Some(array) = events_value.as_array() else { return None };
+        let Some(array) = events_value.as_array() else {
+            return None;
+        };
 
         text.push_str(",\"events\":[");
 
@@ -601,7 +646,12 @@ fn write_node<'js>(
                 // SAFETY: read and escaped in one place, freed after.
                 unsafe {
                     let mut len: u64 = 0;
-                    let ptr = rquickjs::qjs::JS_ToCStringLen2(ctx.as_raw().as_ptr(), &mut len, event.as_raw(), false);
+                    let ptr = rquickjs::qjs::JS_ToCStringLen2(
+                        ctx.as_raw().as_ptr(),
+                        &mut len,
+                        event.as_raw(),
+                        false,
+                    );
 
                     if !ptr.is_null() {
                         let bytes = std::slice::from_raw_parts(ptr.cast::<u8>(), len as usize);
@@ -633,11 +683,15 @@ fn entry<'a>(value: &'a Json, name: &str) -> Option<&'a Json> {
 fn children_of(value: &Json) -> &[Json] {
     static NONE: Vec<Json> = Vec::new();
 
-    entry(value, "children").and_then(|children| children.as_array()).unwrap_or(&NONE)
+    entry(value, "children")
+        .and_then(|children| children.as_array())
+        .unwrap_or(&NONE)
 }
 
 fn path_of(value: &Json) -> &str {
-    entry(value, "path").and_then(|path| path.as_str()).unwrap_or("")
+    entry(value, "path")
+        .and_then(|path| path.as_str())
+        .unwrap_or("")
 }
 
 fn same_events(a: Option<&Json>, b: Option<&Json>) -> bool {
@@ -672,7 +726,10 @@ fn same_own_props(previous: &Json, next: &Json) -> bool {
 fn same_child_paths(previous: &Json, next: &Json) -> bool {
     let (a, b) = (children_of(previous), children_of(next));
 
-    a.len() == b.len() && a.iter().zip(b.iter()).all(|(x, y)| path_of(x) == path_of(y))
+    a.len() == b.len()
+        && a.iter()
+            .zip(b.iter())
+            .all(|(x, y)| path_of(x) == path_of(y))
 }
 
 struct ChildOps {
@@ -756,7 +813,11 @@ fn keyed_child_ops(previous: &Json, next: &Json) -> Option<ChildOps> {
 
         // As `order.indexOf(path, index)`: not found reads as the last slot,
         // and `order` is thrown away after the loop, as in the SDK.
-        let found = order.get(index..).unwrap_or(&[]).iter().position(|seen| seen == path);
+        let found = order
+            .get(index..)
+            .unwrap_or(&[])
+            .iter()
+            .position(|seen| seen == path);
         let at = found.map_or(order.len().saturating_sub(1), |found| index + found);
 
         if at < order.len() {
@@ -768,7 +829,10 @@ fn keyed_child_ops(previous: &Json, next: &Json) -> Option<ChildOps> {
         ops.push(json!({"op": "move", "path": path, "index": index, "node": {}}));
     }
 
-    Some(ChildOps { patches: ops, before })
+    Some(ChildOps {
+        patches: ops,
+        before,
+    })
 }
 
 pub(crate) fn shallow_of(next: &Json) -> Json {
@@ -782,7 +846,11 @@ pub(crate) fn shallow_of(next: &Json) -> Json {
 fn diff_node(previous: &Json, next: &Json, patches: &mut Vec<Json>) {
     let own_changed = !same_own_props(previous, next);
     let same_paths = same_child_paths(previous, next);
-    let edits = if same_paths { None } else { keyed_child_ops(previous, next) };
+    let edits = if same_paths {
+        None
+    } else {
+        keyed_child_ops(previous, next)
+    };
 
     if !same_paths && edits.is_none() {
         patches.push(json!({"path": path_of(next), "node": next}));
@@ -804,7 +872,11 @@ fn diff_node(previous: &Json, next: &Json, patches: &mut Vec<Json>) {
     for (index, child) in next_children.iter().enumerate() {
         let path = path_of(child);
         let at = match &edits {
-            Some(edits) => edits.before.iter().find(|(seen, _)| seen == path).map(|(_, at)| *at),
+            Some(edits) => edits
+                .before
+                .iter()
+                .find(|(seen, _)| seen == path)
+                .map(|(_, at)| *at),
             None => Some(index),
         };
 
@@ -840,7 +912,10 @@ pub(crate) fn diff_trees(previous: &Json, next: &Json) -> Option<Vec<Json>> {
 /// serde takes it: both render paths read the same tree from here.
 fn walk_roots<'js>(ctx: &Ctx<'js>, nodes: &Value<'js>) -> Option<(String, Option<Json>)> {
     let roots = nodes.as_array()?;
-    let roots: Vec<Value<'js>> = roots.iter::<Value<'js>>().collect::<Result<Vec<_>, _>>().ok()?;
+    let roots: Vec<Value<'js>> = roots
+        .iter::<Value<'js>>()
+        .collect::<Result<Vec<_>, _>>()
+        .ok()?;
     let fields = Fields::new(ctx);
     let mut text = String::from("[");
 
@@ -873,7 +948,10 @@ pub fn render<'js>(ctx: &Ctx<'js>, label: &str, nodes: &Value<'js>) -> Option<(S
     // A text serde cannot take goes out as a full tree, and the cache drops
     // so the next render cannot diff against a stale one.
     let Some(next) = parsed else {
-        PREVIOUS.lock().expect("the render cache locks").remove(label);
+        PREVIOUS
+            .lock()
+            .expect("the render cache locks")
+            .remove(label);
 
         return Some((String::from("full"), text));
     };
@@ -882,7 +960,10 @@ pub fn render<'js>(ctx: &Ctx<'js>, label: &str, nodes: &Value<'js>) -> Option<(S
 
     // The diff borrows the cached tree in place: a render must not clone the
     // whole previous tree just to compare it.
-    let (kind, out) = match cache.get(label).and_then(|previous| diff_trees(previous, &next)) {
+    let (kind, out) = match cache
+        .get(label)
+        .and_then(|previous| diff_trees(previous, &next))
+    {
         Some(patches) => {
             let patch_text = serde_json::to_string(&patches).ok()?;
 
@@ -928,4 +1009,3 @@ pub fn render_buffer<'js>(
         }
     }
 }
-
