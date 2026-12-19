@@ -770,7 +770,7 @@ fn keyed_child_ops(previous: &Json, next: &Json) -> Option<ChildOps> {
     Some(ChildOps { patches: ops, before })
 }
 
-fn shallow_of(next: &Json) -> Json {
+pub(crate) fn shallow_of(next: &Json) -> Json {
     let mut own = next.as_object().cloned().unwrap_or_default();
 
     own.remove("children");
@@ -815,7 +815,7 @@ fn diff_node(previous: &Json, next: &Json, patches: &mut Vec<Json>) {
     }
 }
 
-fn diff_trees(previous: &Json, next: &Json) -> Option<Vec<Json>> {
+pub(crate) fn diff_trees(previous: &Json, next: &Json) -> Option<Vec<Json>> {
     let (previous, next) = (previous.as_array()?, next.as_array()?);
 
     if previous.len() != next.len() {

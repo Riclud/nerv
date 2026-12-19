@@ -15,6 +15,8 @@ mod text;
 mod timers;
 mod render;
 mod tree_buffer;
+#[cfg_attr(not(test), allow(dead_code))]
+mod tree_diff;
 mod ui;
 
 use std::rc::Rc;
