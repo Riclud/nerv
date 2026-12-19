@@ -5,6 +5,8 @@
 use std::collections::HashMap;
 use std::fmt;
 
+use crate::jsnum::format_number;
+
 pub const MAGIC: [u8; 4] = *b"NFB1";
 pub const VERSION: u16 = 1;
 pub const HEADER_SIZE: usize = 64;
@@ -697,6 +699,7 @@ impl BufferWriter {
         if let Some(serde_json::Value::Object(props)) = record.get("props") {
             let mut entries = Vec::new();
             let mut key = 0;
+            let mut item_keys: Option<Vec<u32>> = None;
 
             for (name, value) in props {
                 let key_id = self.string(name.as_bytes());
@@ -706,11 +709,19 @@ impl BufferWriter {
                     key = self.segment(value);
                 }
 
+                if name == "itemKeys" {
+                    item_keys = self.lifted_item_keys(value);
+                }
+
                 entries.push((key_id, value_index));
             }
 
             self.set_props(index, &entries);
             self.set_key(index, key);
+
+            if let Some(item_keys) = item_keys {
+                self.set_item_keys(index, &item_keys);
+            }
         }
 
         if let Some(serde_json::Value::Array(events)) = record.get("events") {
@@ -734,6 +745,28 @@ impl BufferWriter {
         }
 
         Ok(index)
+    }
+
+    fn lifted_item_keys(&mut self, value: &serde_json::Value) -> Option<Vec<u32>> {
+        let serde_json::Value::Array(entries) = value else {
+            return None;
+        };
+
+        let ids = entries
+            .iter()
+            .enumerate()
+            .map(|(index, entry)| match entry {
+                serde_json::Value::String(text) => self.string(text.as_bytes()),
+                serde_json::Value::Number(number) => {
+                    let text = format_number(number.as_f64().unwrap_or(0.0));
+
+                    self.string(text.as_bytes())
+                }
+                _ => self.string(index.to_string().as_bytes()),
+            })
+            .collect();
+
+        Some(ids)
     }
 
     fn segment(&mut self, value: &serde_json::Value) -> u32 {
@@ -937,6 +970,17 @@ impl BufferWriter {
 
     fn set_key(&mut self, node: u32, key: u32) {
         self.set_u32(Section::Key, node, key);
+    }
+
+    fn set_item_keys(&mut self, node: u32, item_keys: &[u32]) {
+        let start = (self.columns[Section::ItemKey as usize].len() / 4) as u32;
+
+        for item_key in item_keys {
+            self.push_u32(Section::ItemKey, *item_key);
+        }
+
+        self.set_u32(Section::ItemKeyStart, node, start);
+        self.set_u32(Section::ItemKeyCount, node, item_keys.len() as u32);
     }
 
     fn push_u32(&mut self, section: Section, value: u32) {
@@ -1818,6 +1862,40 @@ mod tests {
         };
 
         assert_eq!(buffer.string(text).unwrap(), b"hi");
+    }
+
+
+    #[test]
+    fn item_keys_are_lifted_from_props() {
+        let tree = serde_json::json!([
+            {
+                "id": 1,
+                "type": "list",
+                "props": { "key": "root", "itemKeys": ["a", 7] },
+                "path": "/root",
+                "children": [
+                    { "id": 2, "type": "text", "props": { "text": "one" }, "path": "/root/a" },
+                    { "id": 3, "type": "text", "props": { "text": "two" }, "path": "/root/7" }
+                ]
+            }
+        ]);
+        let bytes = BufferWriter::from_tree(&tree, 1).expect("writes");
+        let buffer = TreeBuffer::parse(&bytes).expect("parses");
+        let item_keys: Vec<u32> = buffer.item_keys(0).unwrap().collect();
+
+        assert_eq!(item_keys.len(), 2);
+        assert_eq!(buffer.string(item_keys[0]).unwrap(), b"a");
+        assert_eq!(buffer.string(item_keys[1]).unwrap(), b"7");
+
+        let mut paths = PathTable::new();
+        let path_of = |paths: &mut PathTable, node: u32| {
+            let id = paths.path(&buffer, node).unwrap();
+
+            String::from_utf8(paths.bytes(id).unwrap().to_vec()).unwrap()
+        };
+
+        assert_eq!(path_of(&mut paths, 1), "/root/a");
+        assert_eq!(path_of(&mut paths, 2), "/root/7");
     }
 
     #[test]

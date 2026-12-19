@@ -154,6 +154,32 @@ describe("the buffer render path", () => {
     ]
     frames.push(roots)
 
+    roots = [
+      {
+        id: 800,
+        type: "list",
+        props: { key: "feed", itemKeys: ["alpha", "beta"] },
+        children: [
+          { id: 801, type: "text", props: { text: "alpha row" } },
+          { id: 802, type: "text", props: { text: "beta row" } },
+        ],
+      },
+    ]
+    frames.push(roots)
+
+    roots = [
+      {
+        id: 800,
+        type: "list",
+        props: { key: "feed", itemKeys: ["alpha", "beta"] },
+        children: [
+          { id: 801, type: "text", props: { text: "alpha changed" } },
+          { id: 802, type: "text", props: { text: "beta row" } },
+        ],
+      },
+    ]
+    frames.push(roots)
+
     frames.push([])
     frames.push([text(700, "alone", "only")])
     frames.push([])
