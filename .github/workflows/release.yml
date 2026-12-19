@@ -8,7 +8,23 @@ permissions:
   contents: write
 
 jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Test the workspace
+        run: cargo test --workspace --locked
+
   build:
+    needs: test
     strategy:
       fail-fast: false
       matrix:
@@ -30,7 +46,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
 
       - name: Build the nerv binary
-        run: cargo build --release -p nerv-cli
+        run: cargo build --release --locked -p nerv-cli
 
       - name: Package
         shell: bash
