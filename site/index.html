@@ -3,60 +3,50 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>nerv: a small JS/TS runtime in Rust</title>
+    <title>nerv — JavaScript and TypeScript runtime in Rust</title>
+    <meta
+      name="description"
+      content="nerv is a small JavaScript and TypeScript runtime in Rust: QuickJS-ng, TypeScript stripped by oxc, Node and Bun compatibility, HTTP, SQLite and a test runner."
+    />
+    <meta property="og:title" content="nerv — JS/TS runtime in Rust" />
+    <meta
+      property="og:description"
+      content="QuickJS-ng, TypeScript stripped by oxc, Node and Bun compatibility, HTTP, SQLite and a test runner — in one small binary."
+    />
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content="https://nervjs.org/" />
+    <link rel="icon" href="favicon.svg" type="image/svg+xml" />
     <style>
       :root {
         color-scheme: dark;
-        --bg: #0e1116;
-        --panel: #161b22;
-        --text: #d7dde5;
-        --muted: #8b96a5;
+        --bg: #0b0f14;
+        --bg-glow: #10221c;
+        --panel: #121821;
+        --panel-2: #0f151d;
+        --text: #dbe3ec;
+        --muted: #8a97a8;
         --accent: #62d0a8;
-        --line: #232a34;
+        --accent-dim: #2b7a62;
+        --line: #1f2933;
+        --line-strong: #2b3846;
       }
 
       * {
         box-sizing: border-box;
       }
 
+      html {
+        scroll-behavior: smooth;
+      }
+
       body {
         margin: 0;
-        background: var(--bg);
+        background:
+          radial-gradient(900px 500px at 50% -10%, var(--bg-glow), transparent 70%),
+          var(--bg);
         color: var(--text);
-        font: 16px/1.6 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
-      }
-
-      main {
-        max-width: 760px;
-        margin: 0 auto;
-        padding: 56px 24px 96px;
-      }
-
-      header {
-        display: flex;
-        align-items: baseline;
-        gap: 12px;
-        margin-bottom: 8px;
-      }
-
-      h1 {
-        margin: 0;
-        font-size: 40px;
-        letter-spacing: -0.02em;
-      }
-
-      .tag {
-        color: var(--muted);
-        font-size: 14px;
-      }
-
-      h2 {
-        font-size: 20px;
-        margin: 40px 0 12px;
-      }
-
-      p {
-        margin: 12px 0;
+        font: 16px/1.65 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+        -webkit-font-smoothing: antialiased;
       }
 
       a {
@@ -68,88 +58,373 @@
         text-decoration: underline;
       }
 
+      code,
+      pre {
+        font-family: ui-monospace, "SF Mono", "Cascadia Code", Menlo, Consolas, monospace;
+      }
+
       code {
         background: var(--panel);
         border: 1px solid var(--line);
         border-radius: 6px;
         padding: 1px 6px;
-        font: 14px/1.4 ui-monospace, "SF Mono", "Cascadia Code", Menlo, monospace;
+        font-size: 0.88em;
       }
 
-      pre {
-        background: var(--panel);
-        border: 1px solid var(--line);
-        border-radius: 10px;
-        padding: 16px 18px;
-        overflow-x: auto;
+      .wrap {
+        max-width: 960px;
+        margin: 0 auto;
+        padding: 0 24px;
       }
 
-      pre code {
-        background: none;
-        border: 0;
-        padding: 0;
+      nav {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 16px;
+        padding: 22px 0;
+        color: var(--muted);
         font-size: 14px;
       }
 
-      ul {
-        padding-left: 20px;
+      nav .brand {
+        color: var(--text);
+        font-weight: 700;
+        letter-spacing: 0.02em;
       }
 
-      li {
-        margin: 6px 0;
+      nav .links {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 18px;
+      }
+
+      nav a {
+        color: var(--muted);
+      }
+
+      nav a:hover {
+        color: var(--text);
+        text-decoration: none;
+      }
+
+      .hero {
+        padding: 72px 0 44px;
+      }
+
+      .hero .eyebrow {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        border: 1px solid var(--line-strong);
+        background: var(--panel-2);
+        border-radius: 999px;
+        padding: 4px 12px;
+        color: var(--muted);
+        font-size: 13px;
+      }
+
+      .hero .dot {
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        background: var(--accent);
+        box-shadow: 0 0 10px var(--accent);
+      }
+
+      h1 {
+        margin: 20px 0 14px;
+        font-size: clamp(44px, 8vw, 76px);
+        line-height: 1;
+        letter-spacing: -0.04em;
+      }
+
+      h1 span {
+        color: var(--accent);
+      }
+
+      .lead {
+        max-width: 640px;
+        margin: 0;
+        color: var(--muted);
+        font-size: clamp(17px, 2.2vw, 20px);
+      }
+
+      .cta {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 12px;
+        margin-top: 28px;
+      }
+
+      .btn {
+        display: inline-block;
+        border-radius: 10px;
+        padding: 11px 18px;
+        font-weight: 600;
+        font-size: 15px;
+        border: 1px solid transparent;
+      }
+
+      .btn:hover {
+        text-decoration: none;
+      }
+
+      .btn-primary {
+        background: var(--accent);
+        color: #07130f;
+      }
+
+      .btn-primary:hover {
+        background: #7ce0bd;
+      }
+
+      .btn-ghost {
+        border-color: var(--line-strong);
+        color: var(--text);
+        background: var(--panel-2);
+      }
+
+      .btn-ghost:hover {
+        border-color: var(--accent-dim);
+      }
+
+      .install {
+        margin-top: 34px;
+        background: var(--panel-2);
+        border: 1px solid var(--line);
+        border-radius: 12px;
+        overflow: hidden;
+      }
+
+      .install + .install {
+        margin-top: 10px;
+      }
+
+      .install .label {
+        padding: 8px 16px;
+        border-bottom: 1px solid var(--line);
+        color: var(--muted);
+        font-size: 12px;
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+      }
+
+      .install pre {
+        margin: 0;
+        padding: 14px 16px;
+        overflow-x: auto;
+        font-size: 14px;
+        color: var(--text);
+      }
+
+      section {
+        padding: 44px 0;
+      }
+
+      h2 {
+        margin: 0 0 18px;
+        font-size: 24px;
+        letter-spacing: -0.02em;
+      }
+
+      .grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+        gap: 14px;
+      }
+
+      .card {
+        background: var(--panel-2);
+        border: 1px solid var(--line);
+        border-radius: 12px;
+        padding: 18px 18px 16px;
+      }
+
+      .card h3 {
+        margin: 0 0 8px;
+        font-size: 16px;
+      }
+
+      .card p {
+        margin: 0;
+        color: var(--muted);
+        font-size: 14px;
+      }
+
+      .code {
+        background: var(--panel-2);
+        border: 1px solid var(--line);
+        border-radius: 12px;
+        padding: 16px 18px;
+        overflow-x: auto;
+        font-size: 14px;
+        line-height: 1.55;
+      }
+
+      .code .c {
+        color: var(--muted);
+      }
+
+      .code .k {
+        color: var(--accent);
+      }
+
+      .note {
+        color: var(--muted);
+        font-size: 14px;
       }
 
       footer {
-        margin-top: 56px;
-        padding-top: 20px;
+        margin-top: 24px;
+        padding: 26px 0 46px;
         border-top: 1px solid var(--line);
         color: var(--muted);
         font-size: 14px;
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: space-between;
+        gap: 10px;
+      }
+
+      @media (max-width: 560px) {
+        .hero {
+          padding-top: 44px;
+        }
+
+        nav {
+          align-items: flex-start;
+          flex-direction: column;
+        }
       }
     </style>
   </head>
   <body>
-    <main>
-      <header>
-        <h1>nerv</h1>
-        <span class="tag">JS/TS runtime in Rust · early stage</span>
-      </header>
+    <div class="wrap">
+      <nav>
+        <a class="brand" href="/">nerv</a>
+        <div class="links">
+          <a href="#features">Features</a>
+          <a href="https://github.com/Riclud/nerv/blob/main/README.md">Docs</a>
+          <a href="https://github.com/Riclud/nerv/releases">Releases</a>
+          <a href="https://github.com/Riclud/nerv">GitHub</a>
+        </div>
+      </nav>
 
-      <p>
-        nerv is a small JavaScript and TypeScript runtime written in Rust. QuickJS-ng runs the JS, oxc strips
-        TypeScript, and the surrounding work (files, HTTP, SQLite, the event loop) is Rust.
-      </p>
+      <main>
+        <section class="hero">
+          <span class="eyebrow"><span class="dot"></span> v0.1.0 released · MIT</span>
+          <h1>nerv<span>.</span></h1>
+          <p class="lead">
+            A small JavaScript and TypeScript runtime written in Rust. QuickJS-ng runs the JS, oxc strips
+            TypeScript, and files, HTTP, SQLite and the event loop stay in Rust.
+          </p>
+          <div class="cta">
+            <a class="btn btn-primary" href="#install">Install</a>
+            <a class="btn btn-ghost" href="https://github.com/Riclud/nerv/releases/tag/v0.1.0">Release v0.1.0</a>
+          </div>
 
-      <p>It is the runtime under <a href="https://github.com/riclud/pulsar">Pulsar</a>, a native GUI framework.</p>
+          <div id="install" class="install">
+            <div class="label">Linux &amp; macOS</div>
+            <pre><code>curl -fsSL https://raw.githubusercontent.com/Riclud/nerv/main/install.sh | sh</code></pre>
+          </div>
+          <div class="install">
+            <div class="label">Windows</div>
+            <pre><code>powershell -c "irm https://raw.githubusercontent.com/Riclud/nerv/main/install.ps1 | iex"</code></pre>
+          </div>
+        </section>
 
-      <h2>Why another runtime</h2>
-      <ul>
-        <li><strong>Fast startup:</strong> a hello world boots in about 2.6 ms here, against 11 ms for Bun and 43 ms for Node.</li>
-        <li><strong>Small and embeddable:</strong> one binary, no browser engine, meant to sit inside an app.</li>
-        <li><strong>Rust where it counts:</strong> CPU-bound work (file I/O, SQLite, HTTP, diffing) runs in Rust, not in interpreted JS.</li>
-        <li><strong>Portable bytecode:</strong> modules can be compiled ahead of time and shipped next to the app.</li>
-      </ul>
+        <section id="features">
+          <h2>What it does</h2>
+          <div class="grid">
+            <article class="card">
+              <h3>TypeScript without a build step</h3>
+              <p>
+                Run <code>.ts</code>, <code>.tsx</code>, <code>.js</code> and <code>.json</code> as ES modules, with
+                <code>node_modules</code> resolution and CommonJS packages.
+              </p>
+            </article>
+            <article class="card">
+              <h3>Node &amp; Bun compatibility</h3>
+              <p>
+                <code>fs</code>, <code>path</code>, <code>os</code>, <code>process</code>, <code>crypto</code>,
+                <code>url</code>, <code>events</code>, <code>buffer</code>; <code>bun:sqlite</code>,
+                <code>bun:test</code> and the common <code>Bun</code> APIs.
+              </p>
+            </article>
+            <article class="card">
+              <h3>Batteries included</h3>
+              <p>
+                Async <code>nerv:fs</code>, <code>nerv:http</code> on hyper, <code>nerv:sqlite</code>,
+                <code>nerv:hash</code>, <code>nerv:process</code> and a built-in test runner: <code>nerv test</code>.
+              </p>
+            </article>
+            <article class="card">
+              <h3>Fast startup, small binary</h3>
+              <p>
+                Boots in a couple of milliseconds, ships as one executable, and keeps CPU-bound work in Rust
+                instead of interpreted JS.
+              </p>
+            </article>
+            <article class="card">
+              <h3>Embeddable engine</h3>
+              <p>
+                A thin engine trait sits between the runtime and the JS engine. Pulsar apps run on nerv through
+                <code>packages/pulsar-runtime</code>.
+              </p>
+            </article>
+            <article class="card">
+              <h3>Workers and streams</h3>
+              <p>
+                Web globals include <code>fetch</code>, <code>AbortController</code>, readable/writable streams,
+                <code>Worker</code>, <code>URL</code>, <code>Blob</code>, <code>FormData</code> and
+                <code>Intl.Collator</code>.
+              </p>
+            </article>
+          </div>
+        </section>
 
-      <h2>Quick start</h2>
-      <pre><code>nerv run hello.ts          # run a script
-nerv app.ts args...        # the same, as node/bun take it
-nerv test                  # run the test files
-nerv run file.ts --compile-only --out bytecode/   # precompile</code></pre>
+        <section>
+          <h2>Quick start</h2>
+          <pre class="code"><code><span class="c"># run a script</span>
+nerv hello.ts
 
-      <p>The built-in modules keep Node's names where they fit: <code>fs</code>, <code>path</code>, <code>os</code>, <code>child_process</code>, and nerv's own <code>nerv:fs</code>, <code>nerv:http</code>, <code>nerv:sqlite</code>, <code>nerv:process</code>, <code>nerv:test</code>.</p>
+<span class="c"># run the tests in *.test.ts</span>
+nerv test
 
-      <h2>Status</h2>
-      <p>
-        Early stage, moving fast. The engine, the runtime and the Pulsar host are developed together; interfaces
-        may change between releases. The design notes live in
-        <a href="https://github.com/Riclud/nerv/blob/main/docs/plan.md">docs/plan.md</a>, the optimization queue in
-        <a href="https://github.com/Riclud/nerv/blob/main/docs/optimization-plans.md">docs/optimization-plans.md</a>.
-      </p>
+<span class="c"># compile a script to bytecode ahead of time</span>
+nerv run app.ts --compile-only --out bytecode/</code></pre>
+          <pre class="code" style="margin-top: 14px"><code><span class="k">import</span> { serve } from "nerv:http"
+
+<span class="k">const</span> server = <span class="k">await</span> serve({
+  port: 3000,
+  fetch: () =&gt; Response.json({ ok: <span class="k">true</span> }),
+})
+
+console.log(server.url)</code></pre>
+        </section>
+
+        <section>
+          <h2>Status</h2>
+          <p class="note">
+            Early stage (0.1.0) and moving fast. Interfaces may change between releases. The Node module set is
+            intentionally partial: <code>node:stream</code>, <code>node:http</code> and
+            <code>node:child_process</code> are not there yet — nerv has its own modules for those areas. WebAssembly
+            and the full <code>Intl</code> API are not supported yet.
+          </p>
+          <p class="note">
+            The design notes live in
+            <a href="https://github.com/Riclud/nerv/blob/main/docs/plan.md">docs/plan.md</a>. nerv is the runtime
+            under <a href="https://pulsarjs.org">Pulsar</a>, a native GUI framework for desktop and Android.
+          </p>
+        </section>
+      </main>
 
       <footer>
-        Source: <a href="https://github.com/Riclud/nerv">github.com/Riclud/nerv</a> · MIT · Built with QuickJS-ng, oxc and
-        Rust
+        <span><a href="https://github.com/Riclud/nerv">github.com/Riclud/nerv</a> · MIT</span>
+        <span>Built with QuickJS-ng, oxc and Rust</span>
       </footer>
-    </main>
+    </div>
   </body>
 </html>
