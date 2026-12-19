@@ -2,6 +2,7 @@
 //! without building a value graph. The JS writer fills it; this side validates
 //! and reads it. See docs/optimization-plans.md, project F.
 
+use std::collections::HashMap;
 use std::fmt;
 
 pub const MAGIC: [u8; 4] = *b"NFB1";
@@ -334,6 +335,14 @@ impl<'a> TreeBuffer<'a> {
         self.u32_column(Section::Template)?.get(node)
     }
 
+    pub fn prop(&self, index: u32) -> Result<(u32, u32), BufferError> {
+        let column = self.u32_column(Section::Prop)?;
+        let key = column.get(index * 2)?;
+        let value = column.get(index * 2 + 1)?;
+
+        Ok((key, value))
+    }
+
     pub fn string(&self, id: u32) -> Result<&'a [u8], BufferError> {
         if id >= self.header.string_count {
             return Err(BufferError::BadString);
@@ -375,14 +384,26 @@ impl<'a> TreeBuffer<'a> {
                 Value::Number(f64::from_le_bytes(bytes))
             }
             5 => Value::String(u32_from(rest, 0)?),
-            6 => Value::Array {
-                start: u32_from(rest, 0)?,
-                len: u32_from(rest, 4)?,
-            },
-            7 => Value::Object {
-                start: u32_from(rest, 0)?,
-                count: u32_from(rest, 4)?,
-            },
+            6 => {
+                let start = u32_from(rest, 0)?;
+                let len = u32_from(rest, 4)?;
+
+                if start.saturating_add(len) > self.header.value_count {
+                    return Err(BufferError::BadValue);
+                }
+
+                Value::Array { start, len }
+            }
+            7 => {
+                let start = u32_from(rest, 0)?;
+                let count = u32_from(rest, 4)?;
+
+                if start.saturating_add(count) > self.header.prop_count {
+                    return Err(BufferError::BadValue);
+                }
+
+                Value::Object { start, count }
+            }
             8 => Value::Opaque,
             _ => return Err(BufferError::BadValue),
         };
@@ -631,6 +652,366 @@ fn u32_from(data: &[u8], at: usize) -> Result<u32, BufferError> {
     let chunk = data.get(at..at + 4).ok_or(BufferError::BadValue)?;
 
     Ok(u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
+}
+
+
+/// Builds an NFB1 buffer column by column. Sections are laid out in `finish`,
+/// so appends never move what was written before.
+pub struct BufferWriter {
+    columns: Vec<Vec<u8>>,
+    string_ids: HashMap<Vec<u8>, u32>,
+    generation: u32,
+}
+
+impl BufferWriter {
+    pub fn new(generation: u32) -> Self {
+        Self {
+            columns: (0..SECTION_COUNT).map(|_| Vec::new()).collect(),
+            string_ids: HashMap::new(),
+            generation,
+        }
+    }
+
+    /// Writes a serialized UI tree (the shape the JSON walk emits:
+    /// `{ id, type, props, path, children?, events? }`) into a buffer.
+    pub fn from_tree(tree: &serde_json::Value, generation: u32) -> Result<Vec<u8>, BufferError> {
+        let mut writer = Self::new(generation);
+        let nodes = tree.as_array().ok_or(BufferError::BadRange)?;
+
+        for node in nodes {
+            writer.node(node, ROOT, 0)?;
+        }
+
+        Ok(writer.finish())
+    }
+
+    fn node(&mut self, node: &serde_json::Value, parent: u32, depth: u16) -> Result<u32, BufferError> {
+        let record = node.as_object().ok_or(BufferError::BadRange)?;
+        let id = record.get("id").and_then(|id| id.as_u64()).unwrap_or(0) as u32;
+        let type_id = match record.get("type").and_then(|kind| kind.as_str()) {
+            Some(kind) => self.string(kind.as_bytes()),
+            None => 0,
+        };
+        let index = self.begin_node(id, type_id, parent, depth);
+
+        if let Some(serde_json::Value::Object(props)) = record.get("props") {
+            let mut entries = Vec::new();
+            let mut key = 0;
+
+            for (name, value) in props {
+                let key_id = self.string(name.as_bytes());
+                let value_index = self.value(value)?;
+
+                if name == "key" {
+                    key = self.segment(value);
+                }
+
+                entries.push((key_id, value_index));
+            }
+
+            self.set_props(index, &entries);
+            self.set_key(index, key);
+        }
+
+        if let Some(serde_json::Value::Array(events)) = record.get("events") {
+            let ids: Vec<u32> = events
+                .iter()
+                .filter_map(|event| event.as_str())
+                .map(|event| self.string(event.as_bytes()))
+                .collect();
+
+            self.set_events(index, &ids);
+        }
+
+        if let Some(serde_json::Value::Array(children)) = record.get("children") {
+            let mut indices = Vec::new();
+
+            for child in children {
+                indices.push(self.node(child, index, depth + 1)?);
+            }
+
+            self.set_children(index, &indices);
+        }
+
+        Ok(index)
+    }
+
+    fn segment(&mut self, value: &serde_json::Value) -> u32 {
+        match value {
+            serde_json::Value::String(text) => self.string(text.as_bytes()),
+            serde_json::Value::Number(number) => self.string(number.to_string().as_bytes()),
+            _ => 0,
+        }
+    }
+
+    fn string(&mut self, bytes: &[u8]) -> u32 {
+        if let Some(id) = self.string_ids.get(bytes) {
+            return *id;
+        }
+
+        let offsets = &self.columns[Section::StringOffset as usize];
+        let base = match offsets.len() {
+            0 => {
+                self.push_u32(Section::StringOffset, 0);
+
+                0
+            }
+            _ => u32_at(offsets, offsets.len() - 4),
+        };
+        let id = self.string_ids.len() as u32;
+
+        self.push_u32(Section::StringOffset, base + bytes.len() as u32);
+        self.columns[Section::String as usize].extend_from_slice(bytes);
+        self.string_ids.insert(bytes.to_vec(), id);
+
+        id
+    }
+
+    fn value(&mut self, value: &serde_json::Value) -> Result<u32, BufferError> {
+        match value {
+            serde_json::Value::Null => Ok(self.token(&[0], 0, None)),
+            serde_json::Value::Bool(flag) => Ok(self.token(&[if *flag { 3 } else { 2 }], 0, None)),
+            serde_json::Value::Number(number) => {
+                let bytes = number.as_f64().unwrap_or(0.0).to_le_bytes();
+
+                Ok(self.token(&[4], 8, Some(&bytes)))
+            }
+            serde_json::Value::String(text) => {
+                let id = self.string(text.as_bytes());
+
+                Ok(self.token(&[5], 4, Some(&id.to_le_bytes())))
+            }
+            serde_json::Value::Array(items) => {
+                let start = self.reserve_values(items.len() as u32);
+
+                for (offset, item) in items.iter().enumerate() {
+                    let index = self.value(item)?;
+
+                    self.set_value_index(start + offset as u32, index);
+                }
+
+                let mut payload = Vec::new();
+
+                payload.extend_from_slice(&start.to_le_bytes());
+                payload.extend_from_slice(&(items.len() as u32).to_le_bytes());
+
+                Ok(self.token(&[6], 8, Some(&payload)))
+            }
+            serde_json::Value::Object(fields) => {
+                let start = self.reserve_props(fields.len() as u32);
+                let mut entries = Vec::new();
+
+                for (name, item) in fields {
+                    let key = self.string(name.as_bytes());
+                    let value = self.value(item)?;
+
+                    entries.push((key, value));
+                }
+
+                for (offset, entry) in entries.into_iter().enumerate() {
+                    self.set_prop(start + offset as u32, entry);
+                }
+
+                let mut payload = Vec::new();
+
+                payload.extend_from_slice(&start.to_le_bytes());
+                payload.extend_from_slice(&(fields.len() as u32).to_le_bytes());
+
+                Ok(self.token(&[7], 8, Some(&payload)))
+            }
+        }
+    }
+
+    fn token(&mut self, tag: &[u8], payload_len: usize, payload: Option<&[u8]>) -> u32 {
+        let offset = self.columns[Section::ValueData as usize].len() as u32;
+        let index = (self.columns[Section::ValueIndex as usize].len() / 4) as u32;
+
+        self.push_u32(Section::ValueIndex, offset);
+        self.columns[Section::ValueData as usize].extend_from_slice(tag);
+
+        if let Some(bytes) = payload {
+            assert_eq!(bytes.len(), payload_len);
+            self.columns[Section::ValueData as usize].extend_from_slice(bytes);
+        }
+
+        index
+    }
+
+    fn reserve_values(&mut self, count: u32) -> u32 {
+        let start = (self.columns[Section::ValueIndex as usize].len() / 4) as u32;
+
+        for _ in 0..count {
+            self.push_u32(Section::ValueIndex, 0);
+        }
+
+        start
+    }
+
+    fn set_value_index(&mut self, slot: u32, value: u32) {
+        let offset = u32_at(&self.columns[Section::ValueIndex as usize], value as usize * 4);
+        let at = slot as usize * 4;
+
+        self.columns[Section::ValueIndex as usize][at..at + 4].copy_from_slice(&offset.to_le_bytes());
+    }
+
+    fn reserve_props(&mut self, count: u32) -> u32 {
+        let start = (self.columns[Section::Prop as usize].len() / 8) as u32;
+
+        for _ in 0..count {
+            self.push_u32(Section::Prop, 0);
+            self.push_u32(Section::Prop, 0);
+        }
+
+        start
+    }
+
+    fn set_prop(&mut self, index: u32, entry: (u32, u32)) {
+        let at = index as usize * 8;
+
+        self.columns[Section::Prop as usize][at..at + 4].copy_from_slice(&entry.0.to_le_bytes());
+        self.columns[Section::Prop as usize][at + 4..at + 8].copy_from_slice(&entry.1.to_le_bytes());
+    }
+
+    fn begin_node(&mut self, id: u32, type_id: u32, parent: u32, depth: u16) -> u32 {
+        let index = (self.columns[Section::NodeID as usize].len() / 4) as u32;
+
+        self.push_u32(Section::NodeID, id);
+        self.push_u32(Section::Type, type_id);
+        self.push_u32(Section::Parent, parent);
+        self.push_u16(Section::Depth, depth);
+
+        for section in [
+            Section::ChildStart,
+            Section::ChildCount,
+            Section::PropStart,
+            Section::PropCount,
+            Section::SlotStart,
+            Section::ItemKeyStart,
+            Section::ItemKeyCount,
+            Section::EventStart,
+            Section::Key,
+            Section::Template,
+        ] {
+            self.push_u32(section, 0);
+        }
+
+        self.push_u16(Section::SlotCount, 0);
+        self.push_u16(Section::EventCount, 0);
+
+        index
+    }
+
+    fn set_children(&mut self, node: u32, children: &[u32]) {
+        let start = (self.columns[Section::Child as usize].len() / 4) as u32;
+
+        for child in children {
+            self.push_u32(Section::Child, *child);
+        }
+
+        self.set_u32(Section::ChildStart, node, start);
+        self.set_u32(Section::ChildCount, node, children.len() as u32);
+    }
+
+    fn set_props(&mut self, node: u32, props: &[(u32, u32)]) {
+        let start = (self.columns[Section::Prop as usize].len() / 8) as u32;
+
+        for (key, value) in props {
+            self.push_u32(Section::Prop, *key);
+            self.push_u32(Section::Prop, *value);
+        }
+
+        self.set_u32(Section::PropStart, node, start);
+        self.set_u32(Section::PropCount, node, props.len() as u32);
+    }
+
+    fn set_events(&mut self, node: u32, events: &[u32]) {
+        let start = (self.columns[Section::Event as usize].len() / 4) as u32;
+
+        for event in events {
+            self.push_u32(Section::Event, *event);
+        }
+
+        self.set_u32(Section::EventStart, node, start);
+        self.set_u16(Section::EventCount, node, events.len() as u16);
+    }
+
+    fn set_key(&mut self, node: u32, key: u32) {
+        self.set_u32(Section::Key, node, key);
+    }
+
+    fn push_u32(&mut self, section: Section, value: u32) {
+        self.columns[section as usize].extend_from_slice(&value.to_le_bytes());
+    }
+
+    fn push_u16(&mut self, section: Section, value: u16) {
+        self.columns[section as usize].extend_from_slice(&value.to_le_bytes());
+    }
+
+    fn set_u32(&mut self, section: Section, index: u32, value: u32) {
+        let at = index as usize * 4;
+
+        self.columns[section as usize][at..at + 4].copy_from_slice(&value.to_le_bytes());
+    }
+
+    fn set_u16(&mut self, section: Section, index: u32, value: u16) {
+        let at = index as usize * 2;
+
+        self.columns[section as usize][at..at + 2].copy_from_slice(&value.to_le_bytes());
+    }
+
+    pub fn finish(self) -> Vec<u8> {
+        let node_count = (self.columns[Section::NodeID as usize].len() / 4) as u32;
+        let string_count = ((self.columns[Section::StringOffset as usize].len() / 4).saturating_sub(1)) as u32;
+        let prop_count = (self.columns[Section::Prop as usize].len() / 8) as u32;
+        let value_count = (self.columns[Section::ValueIndex as usize].len() / 4) as u32;
+        let string_bytes = self.columns[Section::String as usize].len() as u32;
+        let item_key_count = (self.columns[Section::ItemKey as usize].len() / 4) as u32;
+        let event_count = (self.columns[Section::Event as usize].len() / 4) as u32;
+        let slot_count = (self.columns[Section::Slot as usize].len() / 4) as u32;
+        let mut out = vec![0u8; HEADER_SIZE];
+        let mut entries = Vec::new();
+        let mut offset = HEADER_SIZE as u32;
+
+        for column in &self.columns {
+            let start = if column.is_empty() { 0 } else { offset };
+
+            entries.extend_from_slice(&start.to_le_bytes());
+            entries.extend_from_slice(&(column.len() as u32).to_le_bytes());
+            entries.extend_from_slice(&(column.len() as u32).to_le_bytes());
+
+            if !column.is_empty() {
+                out.extend_from_slice(column);
+                offset += column.len() as u32;
+            }
+        }
+
+        let directory_offset = offset;
+
+        out.extend_from_slice(&entries);
+
+        out[0..4].copy_from_slice(&MAGIC);
+        out[4..6].copy_from_slice(&VERSION.to_le_bytes());
+        out[6..8].copy_from_slice(&1u16.to_le_bytes());
+        out[8..12].copy_from_slice(&self.generation.to_le_bytes());
+        out[12..16].copy_from_slice(&node_count.to_le_bytes());
+        out[16..20].copy_from_slice(&node_count.to_le_bytes());
+        out[20..24].copy_from_slice(&prop_count.to_le_bytes());
+        out[24..28].copy_from_slice(&value_count.to_le_bytes());
+        out[28..32].copy_from_slice(&string_count.to_le_bytes());
+        out[32..36].copy_from_slice(&string_bytes.to_le_bytes());
+        out[36..40].copy_from_slice(&item_key_count.to_le_bytes());
+        out[40..44].copy_from_slice(&event_count.to_le_bytes());
+        out[44..48].copy_from_slice(&slot_count.to_le_bytes());
+        out[48..52].copy_from_slice(&0u32.to_le_bytes());
+        out[52..56].copy_from_slice(&0u32.to_le_bytes());
+
+        let total = out.len() as u32;
+
+        out[56..60].copy_from_slice(&directory_offset.to_le_bytes());
+        out[60..64].copy_from_slice(&total.to_le_bytes());
+
+        out
+    }
 }
 
 #[cfg(test)]
@@ -949,7 +1330,7 @@ mod tests {
         let first = writer.number_value(1.0);
         let second = writer.number_value(2.0);
         let array = writer.array_value(first, 2);
-        let object = writer.object_value(0, 1);
+        let object = writer.object_value(0, 0);
         let bytes = writer.finish();
         let buffer = TreeBuffer::parse(&bytes).expect("parses");
 
@@ -960,7 +1341,7 @@ mod tests {
         assert_eq!(buffer.value(array).unwrap(), Value::Array { start: first, len: 2 });
         assert_eq!(buffer.value(first + 1).unwrap(), Value::Number(2.0));
         assert_eq!(buffer.value(second).unwrap(), Value::Number(2.0));
-        assert_eq!(buffer.value(object).unwrap(), Value::Object { start: 0, count: 1 });
+        assert_eq!(buffer.value(object).unwrap(), Value::Object { start: 0, count: 0 });
         assert_eq!(buffer.value(99), Err(BufferError::BadValue));
     }
 
@@ -1053,6 +1434,111 @@ mod tests {
         assert_eq!(TreeBuffer::parse(&writer.finish()).err(), Some(BufferError::BadDepth));
     }
 
+
+    fn sample_tree() -> serde_json::Value {
+        serde_json::json!([
+            {
+                "id": 1,
+                "type": "column",
+                "props": { "key": "root", "gap": 8, "nested": { "a": [1, true, null] } },
+                "path": "/root",
+                "children": [
+                    {
+                        "id": 2,
+                        "type": "text",
+                        "props": { "key": "t0", "text": "Title" },
+                        "path": "/root/t0",
+                        "events": ["click"]
+                    }
+                ]
+            }
+        ])
+    }
+
+    #[test]
+    fn the_buffer_writer_round_trips_a_tree() {
+        let bytes = BufferWriter::from_tree(&sample_tree(), 7).expect("writes");
+        let buffer = TreeBuffer::parse(&bytes).expect("parses");
+
+        assert_eq!(buffer.generation(), 7);
+        assert_eq!(buffer.node_count(), 2);
+        assert_eq!(buffer.id(0).unwrap(), 1);
+        assert_eq!(buffer.parent(1).unwrap(), Some(0));
+        assert_eq!(buffer.depth(1).unwrap(), 1);
+        assert_eq!(buffer.string(buffer.type_id(1).unwrap()).unwrap(), b"text");
+
+        let children: Vec<u32> = buffer.children(0).unwrap().collect();
+
+        assert_eq!(children, vec![1]);
+
+        let events: Vec<u32> = buffer.events(1).unwrap().collect();
+
+        assert_eq!(buffer.string(events[0]).unwrap(), b"click");
+
+        let props: Vec<(u32, u32)> = buffer.props(0).unwrap().collect();
+
+        assert_eq!(props.len(), 3);
+        assert_eq!(buffer.string(props[0].0).unwrap(), b"key");
+        assert_eq!(buffer.string(props[1].0).unwrap(), b"gap");
+        assert_eq!(buffer.value(props[1].1).unwrap(), Value::Number(8.0));
+
+        let Value::Object { start, count } = buffer.value(props[2].1).unwrap() else {
+            panic!("the nested prop is an object");
+        };
+
+        assert_eq!(count, 1);
+
+        let (key, value) = buffer.prop(start).unwrap();
+
+        assert_eq!(buffer.string(key).unwrap(), b"a");
+
+        let Value::Array { start, len } = buffer.value(value).unwrap() else {
+            panic!("the nested prop holds an array");
+        };
+
+        assert_eq!(len, 3);
+        assert_eq!(buffer.value(start).unwrap(), Value::Number(1.0));
+        assert_eq!(buffer.value(start + 1).unwrap(), Value::Bool(true));
+        assert_eq!(buffer.value(start + 2).unwrap(), Value::Null);
+    }
+
+    #[test]
+    fn equal_strings_are_stored_once() {
+        let tree = serde_json::json!([
+            { "id": 1, "type": "text", "props": { "text": "same" }, "path": "/a" },
+            { "id": 2, "type": "text", "props": { "text": "same" }, "path": "/b" }
+        ]);
+        let bytes = BufferWriter::from_tree(&tree, 1).expect("writes");
+        let buffer = TreeBuffer::parse(&bytes).expect("parses");
+
+        assert_eq!(buffer.string_count(), 2);
+        assert_eq!(buffer.type_id(0).unwrap(), buffer.type_id(1).unwrap());
+    }
+
+    #[test]
+    fn the_buffer_writer_handles_a_thousand_nodes() {
+        let nodes: Vec<serde_json::Value> = (0..1000)
+            .map(|index| {
+                serde_json::json!({
+                    "id": index + 1,
+                    "type": "text",
+                    "props": { "key": format!("k{index}"), "text": format!("Item {index}") },
+                    "path": format!("/k{index}")
+                })
+            })
+            .collect();
+        let tree = serde_json::Value::Array(nodes);
+        let bytes = BufferWriter::from_tree(&tree, 1).expect("writes");
+        let buffer = TreeBuffer::parse(&bytes).expect("parses");
+
+        assert_eq!(buffer.node_count(), 1000);
+        assert_eq!(buffer.id(999).unwrap(), 1000);
+
+        let props: Vec<(u32, u32)> = buffer.props(999).unwrap().collect();
+
+        assert_eq!(buffer.string(props[0].0).unwrap(), b"key");
+    }
+
     #[test]
     fn building_up_node_by_node_stays_consistent() {
         let text = 0;
@@ -1075,3 +1561,4 @@ mod tests {
         }
     }
 }
+
