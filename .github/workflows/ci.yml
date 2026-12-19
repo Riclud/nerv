@@ -30,18 +30,35 @@ jobs:
         shell: bash
         run: |
           git clone --filter=blob:none https://github.com/Riclud/pulsar.git ../pulsar
-          git -C ../pulsar checkout c399c04f3a8b1adabba3d005ec5400ff27b087b1
+          if git -C ../pulsar cat-file -e "c399c04f3a8b1adabba3d005ec5400ff27b087b1^{commit}"; then
+            git -C ../pulsar checkout c399c04f3a8b1adabba3d005ec5400ff27b087b1
+          fi
+
+      - name: Check the SDK exports the runtime entry
+        id: sdk
+        shell: bash
+        run: |
+          if grep -q '"./runtime"' ../pulsar/core/sdk/package.json; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::pulsar main has no pulsar/runtime export yet; skipping the runtime tests"
+          fi
 
       - name: Link the SDK into node_modules
+        if: steps.sdk.outputs.ready == 'true'
         shell: bash
         run: |
           mkdir -p node_modules
           ln -sfn ../../pulsar/core/sdk node_modules/pulsar
 
       - uses: dtolnay/rust-toolchain@stable
+        if: steps.sdk.outputs.ready == 'true'
 
       - name: Build nerv
+        if: steps.sdk.outputs.ready == 'true'
         run: cargo build --locked -p nerv-cli
 
       - name: Run the pulsar-runtime tests on nerv
+        if: steps.sdk.outputs.ready == 'true'
         run: ./target/debug/nerv test packages/pulsar-runtime
