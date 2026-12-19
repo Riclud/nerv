@@ -1014,6 +1014,164 @@ impl BufferWriter {
     }
 }
 
+
+/// Interned paths over one buffer: equal paths compare as equal `u32` ids,
+/// the way the diff compares child paths. Ids are valid for this table only.
+pub struct PathTable {
+    ids: HashMap<Vec<u8>, u32>,
+    paths: Vec<Vec<u8>>,
+    nodes: Vec<Option<u32>>,
+    positions: Vec<u32>,
+}
+
+impl Default for PathTable {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl PathTable {
+    pub fn new() -> Self {
+        Self {
+            ids: HashMap::new(),
+            paths: Vec::new(),
+            nodes: Vec::new(),
+            positions: Vec::new(),
+        }
+    }
+
+    pub fn bytes(&self, id: u32) -> Option<&[u8]> {
+        self.paths.get(id as usize).map(Vec::as_slice)
+    }
+
+    /// The path id of `node`, computed once and kept: the segment is the key,
+    /// else itemKeys[position] for a list, else slots[position], else the index.
+    pub fn path(&mut self, buffer: &TreeBuffer<'_>, node: u32) -> Result<u32, BufferError> {
+        self.prepare(buffer)?;
+
+        if let Some(id) = self.nodes[node as usize] {
+            return Ok(id);
+        }
+
+        let mut chain = Vec::new();
+        let mut current = Some(node);
+
+        while let Some(index) = current {
+            if self.nodes[index as usize].is_some() {
+                break;
+            }
+
+            chain.push(index);
+            current = buffer.parent(index)?;
+        }
+
+        let base = match chain.last().copied() {
+            Some(top) => match buffer.parent(top)? {
+                Some(parent) => {
+                    let id = self.nodes[parent as usize].ok_or(BufferError::BadRange)?;
+
+                    self.paths[id as usize].clone()
+                }
+                None => Vec::new(),
+            },
+            None => Vec::new(),
+        };
+
+        let mut path = base;
+
+        for &index in chain.iter().rev() {
+            let segment = match buffer.parent(index)? {
+                Some(parent) => self.segment(buffer, parent, index, self.positions[index as usize])?,
+                None => self.root_segment(buffer, index)?,
+            };
+
+            path.push(b'/');
+            path.extend_from_slice(&segment);
+
+            let id = self.intern(&path);
+
+            self.nodes[index as usize] = Some(id);
+        }
+
+        self.nodes[node as usize].ok_or(BufferError::BadRange)
+    }
+
+    fn prepare(&mut self, buffer: &TreeBuffer<'_>) -> Result<(), BufferError> {
+        if self.nodes.len() == buffer.node_count() as usize {
+            return Ok(());
+        }
+
+        self.nodes = vec![None; buffer.node_count() as usize];
+        self.positions = vec![0; buffer.node_count() as usize];
+
+        let mut roots = 0;
+
+        for node in 0..buffer.node_count() {
+            if buffer.parent(node)?.is_none() {
+                self.positions[node as usize] = roots;
+                roots += 1;
+            }
+
+            for (position, child) in buffer.children(node)?.enumerate() {
+                self.positions[child as usize] = position as u32;
+            }
+        }
+
+        Ok(())
+    }
+
+    fn segment(
+        &self,
+        buffer: &TreeBuffer<'_>,
+        parent: u32,
+        child: u32,
+        position: u32,
+    ) -> Result<Vec<u8>, BufferError> {
+        let key = buffer.key(child)?;
+
+        if key != 0 {
+            return Ok(buffer.string(key)?.to_vec());
+        }
+
+        let kind = buffer.string(buffer.type_id(parent)?)?;
+
+        if kind == b"list" || kind == b"virtualRows" {
+            if let Some(item_key) = buffer.item_keys(parent)?.nth(position as usize) {
+                return Ok(buffer.string(item_key)?.to_vec());
+            }
+        }
+
+        if let Some(slot) = buffer.slots(parent)?.nth(position as usize) {
+            return Ok(buffer.string(slot)?.to_vec());
+        }
+
+        Ok(position.to_string().into_bytes())
+    }
+
+    fn root_segment(&self, buffer: &TreeBuffer<'_>, node: u32) -> Result<Vec<u8>, BufferError> {
+        let key = buffer.key(node)?;
+
+        if key != 0 {
+            return Ok(buffer.string(key)?.to_vec());
+        }
+
+        Ok(self.positions[node as usize].to_string().into_bytes())
+    }
+
+    fn intern(&mut self, path: &[u8]) -> u32 {
+        if let Some(id) = self.ids.get(path) {
+            return *id;
+        }
+
+        let id = self.paths.len() as u32;
+
+        self.paths.push(path.to_vec());
+        self.ids.insert(path.to_vec(), id);
+
+        id
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1198,6 +1356,17 @@ mod tests {
 
         fn set_key(&mut self, node: u32, key: u32) {
             self.set_u32(Section::Key, node, key);
+        }
+
+        fn set_item_keys(&mut self, node: u32, item_keys: &[u32]) {
+            let start = (self.columns[Section::ItemKey as usize].len() / 4) as u32;
+
+            for item_key in item_keys {
+                self.push_u32(Section::ItemKey, *item_key);
+            }
+
+            self.set_u32(Section::ItemKeyStart, node, start);
+            self.set_u32(Section::ItemKeyCount, node, item_keys.len() as u32);
         }
 
         fn finish(self) -> Vec<u8> {
@@ -1537,6 +1706,52 @@ mod tests {
         let props: Vec<(u32, u32)> = buffer.props(999).unwrap().collect();
 
         assert_eq!(buffer.string(props[0].0).unwrap(), b"key");
+    }
+
+
+    #[test]
+    fn paths_follow_key_then_item_key_then_slot_then_index() {
+        let mut writer = Writer::new();
+        let list = writer.string(b"list");
+        let column = writer.string(b"column");
+        let text = writer.string(b"text");
+        let root_key = writer.string(b"root");
+        let item_a = writer.string(b"a");
+        let item_b = writer.string(b"b");
+        let slot_key = writer.string(b"slot-name");
+        let child_key = writer.string(b"child");
+
+        let root = writer.begin_node(1, list, ROOT, 0);
+        let first = writer.begin_node(2, text, root, 1);
+        let second = writer.begin_node(3, text, root, 1);
+        let third = writer.begin_node(4, text, root, 1);
+        let other = writer.begin_node(5, column, ROOT, 0);
+        let slotted = writer.begin_node(6, text, other, 1);
+
+        writer.set_children(root, &[first, second, third]);
+        writer.set_children(other, &[slotted]);
+        writer.set_key(root, root_key);
+        writer.set_item_keys(root, &[item_a, item_b]);
+        writer.set_key(third, child_key);
+        writer.set_slots(other, &[slot_key]);
+
+        let bytes = writer.finish();
+        let buffer = TreeBuffer::parse(&bytes).unwrap();
+        let mut paths = PathTable::new();
+        let path_of = |paths: &mut PathTable, node: u32| {
+            let id = paths.path(&buffer, node).unwrap();
+
+            String::from_utf8(paths.bytes(id).unwrap().to_vec()).unwrap()
+        };
+
+        assert_eq!(path_of(&mut paths, root), "/root");
+        assert_eq!(buffer.item_keys(root).unwrap().collect::<Vec<_>>(), vec![item_a, item_b]);
+        assert_eq!(path_of(&mut paths, first), "/root/a");
+        assert_eq!(path_of(&mut paths, second), "/root/b");
+        assert_eq!(path_of(&mut paths, third), "/root/child");
+        assert_eq!(path_of(&mut paths, other), "/1");
+        assert_eq!(path_of(&mut paths, slotted), "/1/slot-name");
+        assert_eq!(path_of(&mut paths, root), "/root");
     }
 
     #[test]
